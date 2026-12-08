@@ -14,7 +14,7 @@ import { hitTarget, sizeTier } from '../kit/adaptive/input';
 import { navigationForm, type NavigationForm, type NavigationFormKind } from '../kit/adaptive/navigation';
 import { ATOM_AT_REST, atomBody, atomMaterial } from '../kit/atom';
 import { menuMaterial } from '../kit/menu';
-import { createMotionClock, stepMotion } from '../kit/morph';
+import { createMotionClock, stepMotion, stepSpring } from '../kit/morph';
 import { probeFramePeriod } from './refresh';
 import {
   aimNavMorph,
@@ -42,6 +42,7 @@ import { effectiveA11y, watchA11yOverride, watchSystemA11y } from './a11y';
 import { SHEET_INSET_EVENT, SHEET_INSET_PROPERTY, effectiveInput, isEditable, shellOf, watchAdaptiveContext } from './environment';
 import { cancelMotionFrame, deepActive, dropEmptyStyle, requestMotionFrame } from './dom';
 import { attachControlGlass, holdGlass, moveGlass, type GlassSession } from './glass';
+import { sameForegroundLayout, type NavForegroundLayout, type NavForegroundRoute } from './nav-foreground';
 import { createScrollEdge, type ScrollEdge } from './scroll-edge';
 import { ensureStyles } from './styles';
 
@@ -88,7 +89,8 @@ type Slot = {
 
 type MorphKey = GlassMorph | 'none' | '-' | '';
 
-type Press = { id: number; startX: number; left: number; dragging: boolean; last: number; onLink: boolean };
+type PendingLink = { link: HTMLAnchorElement; parent: HTMLElement | null };
+type Press = { id: number; startX: number; left: number; dragging: boolean; last: number; onLink: boolean; pendingLink: PendingLink | null };
 
 export interface VireNavElement extends HTMLElement {
   a11y: A11yOverride;
@@ -97,7 +99,10 @@ export interface VireNavElement extends HTMLElement {
   scroller: Element | null;
 }
 
-export type NavElementOptions = { nonce?: string | undefined };
+type NavElementOptions = {
+  nonce?: string | undefined;
+  createForegroundRoute?: (host: HTMLElement, onFault: () => void) => NavForegroundRoute;
+};
 
 const px = (v: number) => `${v.toFixed(2)}px`;
 const round = Math.round;
@@ -141,6 +146,14 @@ function parseForced(value: string | null): Forced | null {
   return drag ? { kind: 'drag', at: clamp01(Number(drag[1])) } : null;
 }
 
+function sameForced(a: Forced | null, b: Forced | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'drag' && b.kind === 'drag') return a.at === b.at;
+  if (a.kind === 'morph' && b.kind === 'morph') return a.from === b.from && a.t === b.t;
+  return true;
+}
+
 const sameBox = (a: MorphBox | null, b: MorphBox | null) =>
   a === b || (a !== null && b !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height && a.radius === b.radius);
 
@@ -177,6 +190,10 @@ export function createNavElementClass(options: NavElementOptions = {}) {
     #modeKey = '';
     #presentation: Presentation | null = null;
     #glassBroken = false;
+    #foreground: NavForegroundRoute | null = null;
+    #foregroundShown: NavForegroundLayout | null = null;
+    #foregroundFault = false;
+    #foregroundFrame = 0;
     #body: Slot | null = null;
     #lensSlot: Slot | null = null;
     #accSlot: Slot | null = null;
@@ -187,6 +204,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
     #shown: Plan | null = null;
     #morph: NavMorphState | null = null;
     #drag = createNavDrag();
+    #touch: { anchor: PendingLink; rest: MorphBox; seed: MorphBox; shape: FormMorphState } | null = null;
     #press: Press | null = null;
     #minState = createMinimize();
     #scrollerProp: Element | null = null;
@@ -265,6 +283,9 @@ export function createNavElementClass(options: NavElementOptions = {}) {
     }
 
     disconnectedCallback(): void {
+      this.#exitForeground();
+      this.#foregroundFault = false;
+      this.#foregroundFrame = 0;
       for (const cleanup of this.#cleanups.splice(0)) cleanup();
       cancelMotionFrame(this.#frame);
       this.#frame = 0;
@@ -279,6 +300,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       for (const slot of [this.#body, this.#lensSlot, this.#accSlot]) if (slot) this.#detach(slot);
       this.#releaseShortcut();
       this.#markUnder([], null);
+      this.#markTouchInk(null);
       this.#accessory?.removeAttribute('data-placement');
       this.#accessory?.removeAttribute('data-moving');
       for (const el of [this.#accessory, this.#lens]) {
@@ -322,6 +344,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       this.#plans = new WeakMap();
       this.#scrollTops.clear();
       this.#drag = createNavDrag();
+      this.#touch = null;
       this.#press = null;
       this.#minState = createMinimize();
       this.#scrollerEl = null;
@@ -341,7 +364,11 @@ export function createNavElementClass(options: NavElementOptions = {}) {
     }
 
     attributeChangedCallback(name: string): void {
-      if (name === FORCE_ATTRIBUTE) this.#forcedState = parseForced(this.getAttribute(name));
+      if (name === FORCE_ATTRIBUTE) {
+        const next = parseForced(this.getAttribute(name));
+        if (!sameForced(this.#forcedState, next)) this.#exitForeground();
+        this.#forcedState = next;
+      }
       if (!this.#navEl) return;
       if (name === 'glass') this.#refreshMode(true);
       else if (name === FORCE_ATTRIBUTE) this.#applyForced();
@@ -416,6 +443,10 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       this.#listen(nav, toggle);
       const markup = new MutationObserver((records) => {
         let changed = false;
+        const pending = this.#press?.pendingLink;
+        if (pending && records.some((record) => Array.from(record.removedNodes).some((node) => node.contains(pending.link)))) {
+          this.#discardPendingPress();
+        }
         const selected = this.#plan?.order[this.#plan.selected] ?? null;
         for (const record of records) {
           if (this.#isOwn(record.target)) continue;
@@ -574,6 +605,9 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       }
       for (const [link, had] of this.#linkStyle) {
         if (!gone(link)) continue;
+        if (this.#foreground && link instanceof HTMLAnchorElement) {
+          try { this.#foreground.drop(link); } catch { this.#faultForeground(); }
+        }
         stripPlacement(link, had);
         this.#linkStyle.delete(link);
       }
@@ -693,6 +727,8 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       const forced = this.#forced();
       const minimized = forced?.kind === 'minimized' || this.#minState.minimized;
       const plan = this.#makePlan(ctx, { minimized, over: this.#over });
+      const pending = this.#press?.pendingLink;
+      if (pending && !this.#pendingLinkInPlan(pending, plan)) this.#discardPendingPress();
       if (this.#over && !plan.over) this.#setOver(false, false);
       const prev = this.#plan;
       this.#plans.set(plan.layout, plan);
@@ -720,6 +756,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
         this.#morph = createNavMorph(plan.layout);
       }
 
+      this.#reconcileTouch(plan);
       this.#retargetPill(prev, plan);
       this.#retargetAccessory(prev, plan);
       if (forced?.kind === 'drag') {
@@ -741,11 +778,11 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       const to = next.layout.pill;
       const sameForm = prev !== null && prev.layout.form === next.layout.form && prev.layout.minimized === next.layout.minimized;
       const instant = this.#presentation?.instantSprings ?? false;
-      if (sameForm && prev.selected !== next.selected && prev.layout.pill && to && !instant) {
+      if (!this.#touch && sameForm && prev.selected !== next.selected && prev.layout.pill && to && !instant) {
         anim.from = this.#pillBox() ?? prev.layout.pill;
         anim.to = to;
         anim.state.t = { x: 0, v: 0, target: 1 };
-      } else if (sameForm && anim.state.t.x < 1 && to) {
+      } else if (!this.#touch && sameForm && anim.state.t.x < 1 && to) {
         anim.to = to;
       } else {
         anim.from = anim.to = to;
@@ -1050,6 +1087,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
 
     /** Turns the markup into this plan's form: which links show, where each sits, what the head holds. */
     #applyShown(shown: Plan): void {
+      if (this.#foreground) this.#trackForegroundLayout(this.#foregroundLayout(shown));
       this.#shown = shown;
       const { layout, nav } = shown;
       const { lists, secondaryList, primary, secondary, search } = this.#collect();
@@ -1113,7 +1151,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       if (instant && this.#morph && !this.#forced()) {
         stepNavMorph(this.#morph, 0, true);
         const layout = this.#restLayout();
-        if (layout) stepNavDrag(this.#drag, 0, true);
+        if (layout) this.#stepDrag(0, true);
         stepFormMorph(this.#pillAnim.state, 0, 1, true);
         stepFormMorph(this.#accAnim.state, 0, 1, true);
         this.#accHeld = false;
@@ -1129,12 +1167,11 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       const morph = this.#morph;
       if (!this.isConnected || !morph || this.#forced()) return;
       const instant = this.#presentation?.instantSprings ?? false;
-      const drag = this.#drag;
       const pill = this.#pillAnim.state;
       const acc = this.#accAnim.state;
       const moving = stepMotion(this.#clock, now, (dt) => {
         let moved = stepNavMorph(morph, dt, instant);
-        if (this.#restLayout() && stepNavDrag(drag, dt, instant)) moved = true;
+        if (this.#restLayout() && this.#stepDrag(dt, instant)) moved = true;
         if (stepFormMorph(pill, dt, 1, instant)) moved = true;
         if (this.#accHeld && (instant || !this.#lifting(morph))) this.#accHeld = false;
         if (this.#accHeld) moved = true;
@@ -1149,7 +1186,10 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       const plan = this.#plan;
       const morph = this.#morph;
       const nav = this.#navEl;
-      if (!plan || !morph || !nav) return;
+      if (!plan || !morph || !nav) {
+        this.#exitForeground();
+        return;
+      }
       const frame = currentNavFrame(morph);
       const shownLayout = frame.showing === 'from' ? morph.from : morph.to;
       const shown = this.#plans.get(shownLayout) ?? plan;
@@ -1158,13 +1198,15 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       const still = this.#forced() !== null;
       // The accessory lands with the body: its own reshape is shorter, and a surface that lands mid-morph is a bake mid-morph.
       const live = !still && (!rest || this.#accMoving());
-      const dragFrame = rest ? navDragFrame(this.#drag, shownLayout) : null;
+      const dragFrame = rest ? this.#dragFrame(shownLayout) : null;
       const lens = frame.lens
         ? { box: frame.lens.box, lift: frame.lens.lift, dragging: false, hover: -1 }
         : dragFrame
           ? { box: dragFrame.lens, lift: dragFrame.lift, dragging: true, hover: dragFrame.hover }
           : null;
 
+      const touchLink = this.#touch && this.#drag.active && this.#press && !this.#press.dragging ? this.#touch.anchor.link : null;
+      this.#markTouchInk(touchLink);
       this.toggleAttribute('data-moving', !rest || dragFrame !== null);
       const scrolls = rest && dragFrame === null && !this.#fits;
       let restore = false;
@@ -1187,7 +1229,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       s.setProperty('--vk-r', px(box.radius));
       if (restore) nav.scrollTop = this.#scrollTops.get(shown.layout.form) ?? 0;
 
-      const pill = shown === plan ? this.#pillBox() : shownLayout.pill;
+      const pill = this.#touch && dragFrame ? dragFrame.lens : shown === plan ? this.#pillBox() : shownLayout.pill;
       this.#paintPill(shown.layout.minimized ? null : pill, ink * (1 - (lens?.lift ?? 0)));
       this.#paintLens(lens, shown, plan, live || (!still && dragFrame !== null));
       this.#paintAccessory(live);
@@ -1234,8 +1276,12 @@ export function createNavElementClass(options: NavElementOptions = {}) {
     #paintLens(lens: { box: MorphBox; lift: number; dragging: boolean; hover: number } | null, shown: Plan, plan: Plan, moving: boolean): void {
       const el = this.#lens;
       const slot = this.#lensSlot;
-      if (!el || !slot) return;
+      if (!el || !slot) {
+        this.#exitForeground();
+        return;
+      }
       const shownLens = lens !== null && (lens.dragging || round(clamp01(lens.lift) * 100) / 100 > 0);
+      if (!shownLens) this.#exitForeground();
       this.toggleAttribute('data-lens', shownLens);
       if (!lens || !shownLens) {
         if (!moving) slot.session?.land();
@@ -1251,14 +1297,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       s.setProperty('--vk-lift', clamp01(lens.lift).toFixed(3));
       el.setAttribute('data-form', shown.layout.form);
       el.toggleAttribute('data-dragging', lens.dragging);
-      this.#markUnder(lens.dragging ? itemsUnderLens(shown.layout, lens.box) : [], shown, lens.lift);
-      const held = lens.dragging ? (shown.order[lens.hover] ?? null) : (plan.order[plan.selected] ?? null);
-      if (held !== this.#lensFor) {
-        this.#lensFor = held;
-        const inner = this.#lensInner!;
-        inner.replaceChildren(...(held ? Array.from(held.childNodes).map((node) => node.cloneNode(true)) : []));
-        for (const withId of Array.from(inner.querySelectorAll('[id]'))) withId.removeAttribute('id');
-      }
+      if (!this.#paintForeground(el, lens, shown)) this.#paintLegacyInk(lens, shown, plan);
       if (this.#presentation?.glass && !this.#glassBroken) {
         const key = this.#modeKey;
         if (slot.key !== key) this.#attach(slot, key, () => this.#lensMaterial(0), lens.box);
@@ -1274,11 +1313,102 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       }
     }
 
+    #paintLegacyInk(lens: { box: MorphBox; lift: number; dragging: boolean; hover: number }, shown: Plan, plan: Plan): void {
+      this.#markUnder(lens.dragging ? itemsUnderLens(shown.layout, lens.box) : [], shown, lens.lift);
+      const held = lens.dragging ? (shown.order[lens.hover] ?? null) : (plan.order[plan.selected] ?? null);
+      if (held !== this.#lensFor) {
+        this.#lensFor = held;
+        const inner = this.#lensInner!;
+        inner.replaceChildren(...(held ? Array.from(held.childNodes).map((node) => node.cloneNode(true)) : []));
+        for (const withId of Array.from(inner.querySelectorAll('[id]'))) withId.removeAttribute('id');
+      }
+    }
+
+    #foregroundLayout(shown: Plan): NavForegroundLayout {
+      const { layout, order } = shown;
+      const boxes = [layout.body, ...layout.items, layout.search, layout.toggle, layout.accessory, layout.pill];
+      return Object.freeze({
+        roots: Object.freeze(order.slice(0, shown.nav.primary).filter((link) => shown.visible.has(link))),
+        order: Object.freeze([...order]),
+        slots: Object.freeze(order.map((link) => this.#slotOf(link))),
+        form: layout.form,
+        modeKey: this.#modeKey,
+        minimized: layout.minimized,
+        forced: this.#forced() !== null,
+        glass: this.#presentation?.glass === true && !this.#glassBroken,
+        hit: hitTarget(effectiveInput()),
+        boxes: Object.freeze(boxes.map((box) => box && Object.freeze({ ...box }))),
+      });
+    }
+
+    #trackForegroundLayout(next: NavForegroundLayout): void {
+      const previous = this.#foregroundShown;
+      this.#foregroundShown = next;
+      if (previous && !sameForegroundLayout(previous, next)) {
+        try { this.#foreground?.invalidate(); } catch { this.#faultForeground(); }
+      }
+    }
+
+    #exitForeground(): void {
+      const route = this.#foreground;
+      this.#foreground = this.#foregroundShown = null;
+      try { route?.destroy(); } catch { this.#foregroundFault = true; }
+    }
+
+    #faultForeground(): void {
+      this.#foregroundFault = true;
+      this.#exitForeground();
+    }
+
+    #paintForeground(el: HTMLElement, lens: { box: MorphBox; lift: number; dragging: boolean; hover: number }, shown: Plan): boolean {
+      const createRoute = options.createForegroundRoute;
+      if (!createRoute) return false;
+      if (this.#foregroundFault) return true;
+      if (!this.isConnected || !lens.dragging || shown.layout.form !== 'bar' || shown.layout.minimized ||
+          this.#forced() || !this.#presentation?.glass || this.#glassBroken) {
+        this.#exitForeground();
+        return this.#foregroundFault;
+      }
+      try {
+        if (!this.#foreground) {
+          this.#markUnder([], null);
+          this.#lensInner!.replaceChildren();
+          this.#lensFor = null;
+          let route: NavForegroundRoute | undefined;
+          route = createRoute(this, () => {
+            if (route === undefined || this.#foreground === route) this.#faultForeground();
+          });
+          if (this.#foregroundFault) {
+            route.destroy();
+            return true;
+          }
+          this.#foreground = route;
+        }
+        const layout = this.#foregroundLayout(shown);
+        this.#trackForegroundLayout(layout);
+        this.#foreground?.paint(Object.freeze({
+          ...layout, kind: 'drag', frameId: ++this.#foregroundFrame, lensElement: el,
+          lensBox: Object.freeze({ ...lens.box }), lift: lens.lift, hover: lens.hover,
+        }));
+      } catch {
+        this.#faultForeground();
+      }
+      return true;
+    }
+
     #lensMaterial(step: number): VireGlassMaterial {
       return atomMaterial(VIREGLASS_CONTROL_MATERIAL, 'iconButton', { ...ATOM_AT_REST, pressed: step });
     }
 
     #under = new Set<HTMLAnchorElement>();
+    #touchInk: HTMLAnchorElement | null = null;
+
+    #markTouchInk(link: HTMLAnchorElement | null): void {
+      if (this.#touchInk === link) return;
+      this.#touchInk?.removeAttribute('data-vk-touch-ink');
+      link?.setAttribute('data-vk-touch-ink', '');
+      this.#touchInk = link;
+    }
 
     /** What the lens covers is not drawn, and what it holds is a copy of: the real glyph is never under its bevel. */
     #markUnder(indexes: number[], shown: Plan | null, lift = 1): void {
@@ -1375,6 +1505,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
         })
         .catch(() => {
           if (token !== slot.token) return;
+          this.#exitForeground();
           slot.key = '';
           this.#glassBroken = true;
           this.#refreshMode(false, true);
@@ -1425,11 +1556,12 @@ export function createNavElementClass(options: NavElementOptions = {}) {
     }
 
     #refreshMode(force = false, afterFailure = false): void {
-      if (!afterFailure) this.#glassBroken = false;
       const mode = effectiveA11y(this.#own);
       let next = presentationFor(mode, this.#wantsGlass());
-      if (this.#glassBroken && next.glass) next = { ...next, glass: false, surface: next.frost ? 'frosted' : 'plain' };
+      if (afterFailure && this.#glassBroken && next.glass) next = { ...next, glass: false, surface: next.frost ? 'frosted' : 'plain' };
       const changed = force || !this.#mode || !sameA11y(this.#mode, mode) || next.surface !== this.#presentation?.surface;
+      if (changed) this.#exitForeground();
+      if (!afterFailure) this.#glassBroken = false;
       this.#mode = mode;
       this.#modeKey = JSON.stringify(mode);
       this.#presentation = next;
@@ -1477,11 +1609,22 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest('button, a[data-search]')) return;
       const layout = this.#restLayout();
-      if (!layout || layout.form !== 'bar' || layout.minimized) return;
+      if (!layout || layout.form !== 'bar' || layout.minimized || layout.items.length === 0) return;
       const left = this.getBoundingClientRect().left;
-      pressNavDrag(this.#drag, layout, e.clientX - left);
-      if (!this.#drag.active) return;
-      this.#press = { id: e.pointerId, startX: e.clientX, left, dragging: false, last: e.timeStamp, onLink: target?.closest('a') != null };
+      const link = target?.closest('a');
+      const pendingLink = e.pointerType === 'mouse' && link ? { link, parent: link.parentElement } : null;
+      const touchLink = e.pointerType === 'touch' && link ? { link, parent: link.parentElement } : null;
+      if (!pendingLink) {
+        const pill = this.#pillBox();
+        const plan = this.#plan;
+        if (touchLink && pill && layout.pill && plan && this.#pendingLinkInPlan(touchLink, plan)) {
+          this.#beginTouch(touchLink, plan, layout, pill, e.clientX - left);
+        } else {
+          this.#touch = null;
+          pressNavDrag(this.#drag, layout, e.clientX - left);
+        }
+      }
+      this.#press = { id: e.pointerId, startX: e.clientX, left, dragging: false, last: e.timeStamp, onLink: !!link, pendingLink };
       const win = this.ownerDocument.defaultView!;
       const move = (ev: PointerEvent) => this.#pressMove(ev);
       const up = (ev: PointerEvent) => this.#pressUp(ev, false);
@@ -1497,17 +1640,129 @@ export function createNavElementClass(options: NavElementOptions = {}) {
         win.removeEventListener('pointercancel', cancel);
         this.#endPress = null;
       };
-      this.#run();
+      if (!pendingLink) this.#run();
     }
 
     #endPress: (() => void) | null = null;
+
+    #beginTouch(anchor: PendingLink, plan: Plan, layout: NavLayout, pill: MorphBox, x: number): void {
+      const { x: position, stretch } = this.#drag;
+      const touch = this.#touch;
+      const centre = touch ? position.x : pill.x + pill.width / 2;
+      const velocity = touch ? position.v : this.#pillVelocity();
+      const selected = plan.order[plan.selected] === anchor.link;
+      const rest = layout.pill!;
+      pressNavDrag(this.#drag, layout, selected ? rest.x + rest.width / 2 : x);
+      if (selected) position.target = rest.x + rest.width / 2;
+      position.x = centre;
+      position.v = velocity;
+      if (touch) {
+        this.#drag.stretch = stretch;
+        touch.anchor = anchor;
+      } else {
+        const shape = createFormMorph();
+        if (pill.width === rest.width && pill.height === rest.height && pill.radius === rest.radius && pill.y === rest.y) {
+          shape.t.x = 1;
+        }
+        this.#touch = { anchor, seed: pill, rest, shape };
+      }
+    }
+
+    #pillVelocity(): number {
+      const { from, to, state } = this.#pillAnim;
+      return from && to ? (to.x + to.width / 2 - from.x - from.width / 2) * state.t.v : 0;
+    }
+
+    #stepDrag(dt: number, instant: boolean): boolean {
+      const moving = stepNavDrag(this.#drag, dt, instant);
+      const touch = this.#touch;
+      if (!touch) return moving;
+      const reshaping = stepFormMorph(touch.shape, dt, 1, instant);
+      const { active, x, lift } = this.#drag;
+      if (active) {
+        stepSpring(x, dt, 0.2, 1, instant);
+      } else if (!moving && !reshaping && x.x === x.target && lift.x === 0) {
+        this.#touch = null;
+      }
+      return moving || reshaping;
+    }
+
+    #dragFrame(layout: NavLayout): ReturnType<typeof navDragFrame> {
+      const frame = navDragFrame(this.#drag, layout);
+      const touch = this.#touch;
+      if (!touch) return frame;
+      const base = formMorphFrame(touch.seed, touch.rest, touch.shape).box;
+      const { lens, lift, hover } = frame ?? { lens: base, lift: 0, hover: this.#drag.index };
+      const width = base.width + (lens.width - base.width) * lift;
+      const height = base.height + (lens.height - base.height) * lift;
+      const cy = base.y + base.height / 2;
+      return {
+        lift,
+        hover,
+        lens: {
+          x: this.#drag.x.x - width / 2,
+          y: cy + (lens.y + lens.height / 2 - cy) * lift - height / 2,
+          width,
+          height,
+          radius: base.radius + (lens.radius - base.radius) * lift,
+        },
+      };
+    }
+
+    #reconcileTouch(plan: Plan): void {
+      const touch = this.#touch;
+      if (!touch) return;
+      if (plan.layout.form !== 'bar' || plan.layout.minimized || !plan.layout.pill ||
+          (this.#drag.active && !this.#pendingLinkInPlan(touch.anchor, plan))) {
+        if (this.#drag.active) {
+          this.#press = null;
+          this.#endPress?.();
+        }
+        this.#touch = null;
+        this.#drag = createNavDrag();
+      } else {
+        touch.rest = plan.layout.pill;
+        if (!this.#drag.active) cancelNavDrag(this.#drag, plan.layout, plan.selected);
+      }
+    }
+
+    #pendingLinkInPlan({ link, parent }: PendingLink, plan: Plan | null): boolean {
+      if (!plan || plan.layout.form !== 'bar' || plan.layout.minimized) return false;
+      if (link.parentElement !== parent || !this.#navEl?.contains(link)) return false;
+      const index = plan.order.indexOf(link);
+      return index >= 0 && index < plan.layout.items.length;
+    }
+
+    #discardPendingPress(): void {
+      if (!this.#press?.pendingLink) return;
+      this.#press = null;
+      this.#endPress?.();
+    }
 
     #pressMove(e: PointerEvent): void {
       const press = this.#press;
       const layout = this.#restLayout();
       if (!press || e.pointerId !== press.id || !layout) return;
+      let inheritedStretch: number | null = null;
       if (!press.dragging) {
         if (Math.abs(e.clientX - press.startX) <= DRAG_SLOP) return;
+        if (press.pendingLink) {
+          if (!this.#pendingLinkInPlan(press.pendingLink, this.#plan)) {
+            this.#discardPendingPress();
+            return;
+          }
+          if (this.#touch) {
+            // Mouse movement can take over a touch that's still settling. Keep the painted shape on this first move.
+            this.#touch.anchor = press.pendingLink;
+            inheritedStretch = this.#drag.stretch;
+            this.#drag.active = true;
+            this.#drag.lift.target = 1;
+            this.#drag.lastX = press.startX - press.left;
+          } else {
+            pressNavDrag(this.#drag, layout, press.startX - press.left);
+          }
+          press.pendingLink = null;
+        }
         press.dragging = true;
         try {
           this.#navEl?.setPointerCapture(e.pointerId);
@@ -1517,7 +1772,14 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       }
       const dt = Math.min(Math.max((e.timeStamp - press.last) / 1000, 1 / 240), 0.05);
       press.last = e.timeStamp;
+      const { x: position } = this.#drag;
+      const { x, v } = position;
       moveNavDrag(this.#drag, layout, e.clientX - press.left, dt);
+      if (this.#touch) {
+        position.x = x;
+        position.v = v;
+      }
+      if (inheritedStretch !== null) this.#drag.stretch = inheritedStretch;
       this.#run();
     }
 
@@ -1528,6 +1790,7 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       if (!press || e.pointerId !== press.id) return;
       this.#press = null;
       this.#endPress?.();
+      if (press.pendingLink) return;
       try {
         this.#navEl?.releasePointerCapture(e.pointerId);
       } catch {
@@ -1535,13 +1798,16 @@ export function createNavElementClass(options: NavElementOptions = {}) {
       }
       if (!plan) return;
       const bar = layout !== null && layout.form === 'bar' && !layout.minimized;
-      if (cancelled || !bar || (!press.dragging && !press.onLink)) {
+      if (cancelled || !bar || (this.#touch && !press.dragging) || (!press.dragging && !press.onLink)) {
+        // A tap keeps native activation. A host selection change retargets this same body in #reconcileTouch.
         cancelNavDrag(this.#drag, layout ?? plan.layout, plan.selected);
       } else {
-        const index = releaseNavDrag(this.#drag, layout);
+        const index = this.#touch ? this.#drag.index : releaseNavDrag(this.#drag, layout);
+        // A touch drag activates the item under the pointer. The body settles toward the selection the owner supplies.
+        if (this.#touch) cancelNavDrag(this.#drag, layout, plan.selected);
         if (press.dragging) {
-          // The native click that follows a drag belongs to the drag, so the link is activated once, here.
-          plan.order[index]?.click();
+          // The native click belongs to the drag. Only a changed selection is activated.
+          if (index !== plan.selected) plan.order[index]?.click();
           this.#swallowClick();
         }
       }
@@ -1569,9 +1835,16 @@ export function createNavElementClass(options: NavElementOptions = {}) {
     // ---- forced states ------------------------------------------------------------------------------------------
 
     #applyForced(): void {
+      this.#discardPendingPress();
+      if (this.#touch && this.#drag.active) {
+        this.#press = null;
+        this.#endPress?.();
+      }
+      this.#exitForeground();
       cancelMotionFrame(this.#frame);
       this.#frame = 0;
       this.#drag = createNavDrag();
+      this.#touch = null;
       this.#morph = null;
       this.#shown = null;
       this.#replan();

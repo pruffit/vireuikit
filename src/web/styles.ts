@@ -126,6 +126,7 @@ ${LINKS}::before{content:'';position:absolute;inset:calc(var(--vk-slop-y,0)*-1px
 ${LINKS}>svg{width:var(--vk-nav-icon);height:var(--vk-nav-icon);flex:none}
 ${LINKS}:focus-visible,${NAV}>nav>button:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
 ${LINKS}[data-lens-under]{opacity:calc(1 - var(--vk-under,1))}
+${LINKS}[data-vk-touch-ink]{color:var(--vire-nav-accent,oklch(.62 .19 255))}
 @media (hover:hover){${LINKS}:hover{background:color-mix(in srgb,currentColor 5%,transparent)}}
 ${NAV}[data-form=sidebar]>nav a{flex-direction:row;justify-content:flex-start;gap:12px;padding-inline:12px;font-size:15px;line-height:20px}
 ${NAV}[data-form=sidebar]>nav>a[data-search]{background:color-mix(in srgb,currentColor 4%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 18%,transparent)}

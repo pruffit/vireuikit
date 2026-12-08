@@ -691,7 +691,10 @@ test.describe('dragging on the bar', () => {
       widest = Math.max(widest, lens!.width);
       drags.push({ pointer, centre: lens!.centre, width: lens!.width, dragging: lens!.dragging, frameLeft: frame.x });
     };
-    await read(home.cx + 4);
+    await page.mouse.move(home.cx + 10, home.cy);
+    expect(await lensNow(page)).toBeNull();
+    await page.mouse.move(home.cx + 11, home.cy);
+    await read(home.cx + 11);
     for (let x = home.cx + 14; x <= messages.cx; x += 14) {
       await page.mouse.move(x, home.cy);
       await read(x);
@@ -805,6 +808,31 @@ test.describe('dragging on the bar', () => {
     expect((await page.locator('[data-vk-pill]').boundingBox())!.width).toBe(landed.width);
   });
 
+  test('dragging back to the selected item settles without activating it', async ({ page }) => {
+    await openNav(page, 'glass=0&accessory=0', 430, 720);
+    const home = await linkBox(page, 'Home');
+    const friends = await linkBox(page, 'Friends');
+    await page.mouse.move(home.cx, home.cy);
+    await page.mouse.down();
+    await page.mouse.move(friends.cx, friends.cy, { steps: 6 });
+    await page.mouse.move(home.cx, home.cy, { steps: 6 });
+    await page.mouse.up();
+    await settle(page);
+    expect(await clicks(page)).toEqual([]);
+    await expect(page.locator('vire-nav [aria-current]')).toHaveText('Home');
+  });
+
+  test('a click on the selected item still activates it', async ({ page }) => {
+    await openNav(page, 'glass=0&accessory=0', 430, 720);
+    const home = await linkBox(page, 'Home');
+    await page.mouse.move(home.cx, home.cy);
+    await page.mouse.down();
+    expect(await lensNow(page)).toBeNull();
+    await page.mouse.up();
+    expect(await clicks(page)).toEqual(['click:Home']);
+    expect(await lensNow(page)).toBeNull();
+  });
+
   test('a cancelled press settles the lens back where it was, and activates nothing', async ({ page }) => {
     await openNav(page, 'glass=0&accessory=0', 430, 720);
     const home = await linkBox(page, 'Home');
@@ -859,7 +887,202 @@ test.describe('dragging on the bar', () => {
     expect(await lensNow(page)).toBeNull();
   });
 
-  test('a tap is a link click: a press that does not move 6 px clicks the link once, with nothing prevented', async ({ page }) => {
+  test('a touch tap lifts from the current pill and clicks the original link once', async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await openNav(page, 'glass=0&accessory=0', 430, 720);
+    const friends = await linkBox(page, 'Friends');
+    const pill = await page.locator('[data-vk-pill]').boundingBox();
+    await page.evaluate(() => {
+      const evidence = { firstX: 0, clicks: [] as { trusted: boolean; name: string }[] };
+      Object.assign(window, { touchEvidence: evidence });
+      window.addEventListener('pointerdown', () => {
+        evidence.firstX = document.querySelector('[data-vk-lens]')!.getBoundingClientRect().x;
+      }, { once: true });
+      window.addEventListener('click', (event) => {
+        const link = (event.target as Element).closest('a');
+        if (link) evidence.clicks.push({ trusted: event.isTrusted, name: link.textContent!.trim() });
+      }, true);
+    });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x: friends.cx, y: friends.cy }],
+    });
+    const evidence = () => page.evaluate(() => (window as unknown as {
+      touchEvidence: { firstX: number; clicks: { trusted: boolean; name: string }[] };
+    }).touchEvidence);
+    expect((await evidence()).firstX).toBeCloseTo(pill!.x, 1);
+    await expect.poll(async () => page.evaluate(({ from, to }) => {
+      const current = document.querySelector('[data-vk-pill]')!.getBoundingClientRect();
+      const glass = document.querySelector('[data-vk-lens]')!.getBoundingClientRect();
+      return current.x > from + 4 && current.x < to - 4 && current.x === glass.x && current.width === glass.width;
+    }, { from: pill!.x, to: friends.x })).toBe(true);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await settle(page);
+    expect((await evidence()).clicks).toEqual([{ trusted: true, name: 'Friends' }]);
+    await expect(page.locator('vire-nav [aria-current]')).toHaveText('Friends');
+    expect(await lensNow(page)).toBeNull();
+  });
+
+  for (const result of ['cancel', 'keep selection', 'select another link', 'select another link later'] as const) {
+    test(`a touch preview settles to the owner selection on ${result}`, async ({ page }) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+      await openNav(page, 'glass=0&accessory=0', 430, 720);
+      const friends = await linkBox(page, 'Friends');
+      const destination = result.startsWith('select') ? 'Library' : 'Home';
+      const landed = await linkBox(page, destination);
+      await page.evaluate(({ result, destination }) => {
+        const nav = document.querySelector('vire-nav')!;
+        nav.addEventListener('click', (event) => {
+          nav.setAttribute('data-native-touch-click', String(event.isTrusted && !event.defaultPrevented));
+          event.preventDefault();
+          const select = () => {
+            nav.querySelector('[aria-current]')!.removeAttribute('aria-current');
+            [...nav.querySelectorAll('a')].find((link) => link.textContent?.trim() === destination)!
+              .setAttribute('aria-current', 'page');
+          };
+          if (result === 'select another link') select();
+          if (result === 'select another link later') setTimeout(select, 80);
+        }, { capture: true, once: true });
+      }, { result, destination });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart', touchPoints: [{ x: friends.cx, y: friends.cy }],
+      });
+      await expect.poll(async () => (await lensNow(page))?.width).toBeGreaterThan(landed.width + 3);
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: result === 'cancel' ? 'touchCancel' : 'touchEnd', touchPoints: [],
+      });
+      await settle(page);
+      expect(await attr(page, 'data-native-touch-click')).toBe(result === 'cancel' ? null : 'true');
+      await expect(page.locator('vire-nav [aria-current]')).toHaveText(destination);
+      expect((await page.locator('[data-vk-pill]').boundingBox())!.x).toBeCloseTo(landed.x, 1);
+      expect(await lensNow(page)).toBeNull();
+    });
+  }
+
+  test('a second touch takes over the position already on screen', async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await openNav(page, 'glass=0&accessory=0', 430, 720);
+    const friends = await linkBox(page, 'Friends');
+    const library = await linkBox(page, 'Library');
+    const home = await linkBox(page, 'Home');
+    const body = (await page.locator('vire-nav').boundingBox())!;
+    for (const item of [home, friends, library]) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart', touchPoints: [{ x: item.cx, y: item.cy }],
+      });
+      if (item === home) {
+        expect((await lensNow(page))!.centre).toBeCloseTo(home.cx - body.x, 1);
+        await expect.poll(async () => (await lensNow(page))!.lift).toBeGreaterThan(0.5);
+        expect((await lensNow(page))!.centre).toBeCloseTo(home.cx - body.x, 1);
+      }
+      if (item === friends) {
+        await expect.poll(async () => (await lensNow(page))!.centre).toBeGreaterThan(home.cx - body.x + 10);
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      if (item === friends) {
+        await page.evaluate(() => {
+          const box = () => document.querySelector('[data-vk-pill]')!.getBoundingClientRect().toJSON();
+          const nav = document.querySelector('vire-nav')!;
+          nav.addEventListener('pointerdown', () => Object.assign(window, { beforeRetarget: box() }), { capture: true, once: true });
+          window.addEventListener('pointerdown', () => Object.assign(window, { afterRetarget: box() }), { once: true });
+        });
+      }
+    }
+    const { beforeRetarget, afterRetarget } = await page.evaluate(() => {
+      const { beforeRetarget, afterRetarget } = window as unknown as {
+        beforeRetarget: DOMRect; afterRetarget: DOMRect;
+      };
+      return { beforeRetarget, afterRetarget };
+    });
+    expect(afterRetarget).toEqual(beforeRetarget);
+    await settle(page);
+    expect(await clicks(page)).toEqual(['click:Home', 'click:Friends', 'click:Library']);
+    await expect(page.locator('vire-nav [aria-current]')).toHaveText('Library');
+  });
+
+  test('a touch drag settles back continuously if the owner keeps the current link', async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await openNav(page, 'glass=0&accessory=0', 430, 720);
+    const home = await linkBox(page, 'Home');
+    const friends = await linkBox(page, 'Friends');
+    const body = (await page.locator('vire-nav').boundingBox())!;
+    await page.evaluate(() => {
+      const nav = document.querySelector('vire-nav')!;
+      nav.addEventListener('click', (event) => {
+        event.preventDefault();
+        const link = (event.target as Element).closest('a');
+        nav.setAttribute('data-touch-drag-click', (nav.getAttribute('data-touch-drag-click') ?? '') + link?.textContent?.trim());
+      }, true);
+    });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x: home.cx, y: home.cy }],
+    });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove', touchPoints: [{ x: friends.cx, y: friends.cy }],
+    });
+    await expect.poll(async () => (await lensNow(page))!.centre).toBeGreaterThan(friends.cx - body.x - 10);
+    await page.evaluate(({ from, to }) => {
+      const nav = document.querySelector('vire-nav')!;
+      nav.addEventListener('pointerup', () => {
+        const sample = () => {
+          const box = nav.querySelector('[data-vk-pill]')!.getBoundingClientRect();
+          if (nav.hasAttribute('data-moving') && box.x > from + 10 && box.x < to - 20) {
+            nav.setAttribute('data-touch-drag-return', '');
+          } else if (nav.hasAttribute('data-moving')) {
+            requestAnimationFrame(sample);
+          }
+        };
+        requestAnimationFrame(sample);
+      }, { once: true });
+    }, { from: home.x, to: friends.x });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await settle(page);
+    expect(await attr(page, 'data-touch-drag-click')).toBe('Friends');
+    expect(await attr(page, 'data-touch-drag-return')).toBe('');
+    await expect(page.locator('vire-nav [aria-current]')).toHaveText('Home');
+  });
+
+  test('a mouse drag crossing the threshold takes over a settling touch body', async ({ page }) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await openNav(page, 'glass=0&accessory=0', 430, 720);
+    const friends = await linkBox(page, 'Friends');
+    const home = await linkBox(page, 'Home');
+    await page.evaluate(() => {
+      document.querySelector('vire-nav')!.addEventListener('click', (event) => event.preventDefault(), { capture: true, once: true });
+    });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x: friends.cx, y: friends.cy }],
+    });
+    await expect.poll(async () => (await lensNow(page))!.lift).toBeGreaterThan(0.9);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await page.mouse.move(home.cx, home.cy);
+    await page.mouse.down();
+    await page.evaluate(() => {
+      const box = () => document.querySelector('[data-vk-lens]')!.getBoundingClientRect().toJSON();
+      window.addEventListener('pointermove', () => Object.assign(window, { beforeMouseDrag: box() }), { capture: true, once: true });
+      window.addEventListener('pointermove', () => Object.assign(window, { afterMouseDrag: box() }), { once: true });
+    });
+    await page.mouse.move(home.cx + 9, home.cy);
+    const { beforeMouseDrag, afterMouseDrag } = await page.evaluate(() => {
+      const { beforeMouseDrag, afterMouseDrag } = window as unknown as {
+        beforeMouseDrag: DOMRect; afterMouseDrag: DOMRect;
+      };
+      return { beforeMouseDrag, afterMouseDrag };
+    });
+    expect(beforeMouseDrag.width).toBeGreaterThan(2);
+    expect(afterMouseDrag).toEqual(beforeMouseDrag);
+    await page.mouse.up();
+    await settle(page);
+    await expect(page.locator('vire-nav [aria-current]')).toHaveText('Home');
+    expect(await lensNow(page)).toBeNull();
+  });
+
+  test('a mouse press within 6 px stays a native link click and never lifts the lens', async ({ page }) => {
     await openNav(page, 'glass=0&accessory=0', 430, 720);
     await page.evaluate(() => {
       const w = window as unknown as { __clicks: { prevented: boolean }[] };
@@ -869,12 +1092,56 @@ test.describe('dragging on the bar', () => {
     const friends = await linkBox(page, 'Friends');
     await page.mouse.move(friends.cx, friends.cy);
     await page.mouse.down();
-    await page.mouse.move(friends.cx + 4, friends.cy);
+    expect(await lensNow(page)).toBeNull();
+    await page.mouse.move(friends.cx + 6, friends.cy);
+    expect(await lensNow(page)).toBeNull();
     await page.mouse.up();
     await settle(page);
+    expect(await lensNow(page)).toBeNull();
     expect(await page.evaluate(() => (window as unknown as { __clicks: unknown[] }).__clicks)).toEqual([{ prevented: false }]);
     expect(await clicks(page)).toEqual(['click:Friends']);
   });
+
+  test('removing the pressed link discards a pending mouse drag', async ({ page }) => {
+    await openNav(page, 'glass=0&accessory=0', 430, 720);
+    const home = await linkBox(page, 'Home');
+    const friends = await linkBox(page, 'Friends');
+    await page.mouse.move(friends.cx, friends.cy);
+    await page.mouse.down();
+    await page.getByRole('link', { name: 'Friends' }).evaluate((link) => link.remove());
+    await settle(page);
+    const messages = await linkBox(page, 'Messages');
+    await page.mouse.move(messages.cx, messages.cy);
+    expect(await lensNow(page)).toBeNull();
+    await page.mouse.up();
+    expect(await clicks(page)).toEqual([]);
+    await page.mouse.click(home.cx, home.cy);
+    expect(await clicks(page)).toEqual(['click:Home']);
+  });
+
+  for (const change of ['form', 'forced state'] as const) {
+    test(`changing ${change} and coming back discards a pending mouse drag`, async ({ page }) => {
+      await openNav(page, 'glass=0&accessory=0', 430, 720);
+      const home = await linkBox(page, 'Home');
+      const friends = await linkBox(page, 'Friends');
+      await page.mouse.move(home.cx, home.cy);
+      await page.mouse.down();
+      if (change === 'form') {
+        await reform(page, 700, 720, 'rail');
+        await reform(page, 430, 720, 'bar');
+      } else {
+        await page.locator('vire-nav').evaluate((nav) => {
+          nav.setAttribute('data-vire-force-state', 'minimized');
+          nav.removeAttribute('data-vire-force-state');
+        });
+        await settle(page);
+      }
+      await page.mouse.move(friends.cx, friends.cy);
+      expect(await lensNow(page)).toBeNull();
+      await page.mouse.up();
+      expect(await clicks(page)).toEqual([]);
+    });
+  }
 
   test('the pill follows aria-current, sliding without a lift', async ({ page }) => {
     await openNav(page, 'glass=0&accessory=0', 430, 720);
@@ -1760,6 +2027,7 @@ test.describe('the selection under the finger, details', () => {
     const home = await linkBox(page, 'Home');
     await page.mouse.move(home.cx, home.cy);
     await page.mouse.down();
+    await page.mouse.move(home.cx + 8, home.cy);
     await page.waitForFunction(() => document.querySelector('vire-nav')!.hasAttribute('data-lens'));
     await page.evaluate(() => {
       const host = document.querySelector('vire-nav') as HTMLElement;
