@@ -32,5 +32,26 @@ in `build/smoke/`. It verifies the expected 24-pixel stripe boundaries with the
 lens off and with VireGlass's own backdrop-only mode. Then it checks for shifted
 boundaries near the bevel with the full lens on and compares exterior pixels.
 This is a debug smoke for AGSL refraction.
-Native atoms, comparison with web renders and release frame measurements are
-tracked under [#24](https://github.com/pruffit/vireuikit/issues/24).
+
+## Plain action button
+
+The button scene uses the kit's Android `VireButton` for two labeled actions.
+It uses the native Android Button for accessibility and activation. Its touch
+size, radius, padding, minimum target and held scale come from the same
+`src/kit` model as the web button. The generated Java values are produced at
+build time.
+
+```sh
+adb shell am start -n dev.vireuikit.androidlab/.ButtonActivity
+npm run check:button
+```
+
+The check reads the device's accessibility tree, sends real touch and keyboard
+input, and captures rest, hold, leave and keyboard focus in `build/button-check/`.
+It verifies activation count, disabled behavior, minimum target size, press
+growth, cancellation when reentering after a leave, and the focus outline.
+
+This slice covers the default plain labeled touch button, with immediate state
+feedback. Glass opt-in and its material and motion states, adaptive input tiers,
+icon button, menu, web render parity, and release frame measurements remain in
+[#24](https://github.com/pruffit/vireuikit/issues/24).

@@ -3,6 +3,7 @@ plugins {
 }
 
 def generatedAssets = layout.buildDirectory.dir('generated/glass-assets')
+def generatedSources = layout.buildDirectory.dir('generated/button-sources')
 
 android {
     namespace 'dev.vireuikit.androidlab'
@@ -15,6 +16,7 @@ android {
     }
 
     sourceSets.main.assets.srcDir(generatedAssets)
+    sourceSets.main.java.srcDir(generatedSources)
 }
 
 tasks.register('generateGlassAssets', Exec) {
@@ -26,4 +28,14 @@ tasks.register('generateGlassAssets', Exec) {
 
 tasks.named('preBuild').configure {
     dependsOn('generateGlassAssets')
+    dependsOn('generateButtonModel')
+}
+
+tasks.register('generateButtonModel', Exec) {
+    inputs.files('generate-button.mjs', 'button-model.ts', 'package-lock.json')
+    inputs.dir('../kit')
+    inputs.dir('node_modules/vireglass/dist')
+    inputs.dir('node_modules/esbuild')
+    outputs.dir(generatedSources)
+    commandLine 'node', 'generate-button.mjs', generatedSources.get().asFile.absolutePath
 }

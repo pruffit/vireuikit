@@ -417,7 +417,8 @@ D 6:54–7:10 against the popover's growth.
 
 ## What is not covered
 
-- Switch, slider, segmented control, chip, field; the Android target (`src/native/` does not exist yet).
+- Switch, slider, segmented control, chip and field. The [Android lab](../src/native/README.md)
+  documents the plain touch button smoke and the remaining native work.
 - The adaptive patterns themselves: the toolbar and the supporting pane are outlines on the stage, placed by the model;
   their elements come next (`docs/design.md`, "Order"). The navigation, the popover and the sheet are the real
   elements; only they morph on the stage, and panes move to their new boxes at once.

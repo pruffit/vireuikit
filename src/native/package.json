@@ -3,12 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "check:android": "node check-android.mjs"
+    "check:android": "node check-android.mjs",
+    "check:button": "node check-button.mjs"
   },
   "dependencies": {
     "vireglass": "3.7.0"
   },
   "devDependencies": {
+    "esbuild": "0.27.7",
     "pngjs": "7.0.0"
   }
 }

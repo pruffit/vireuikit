@@ -2,6 +2,7 @@
     <application android:label="VireUIKit Android Lab"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:hardwareAccelerated="true">
+        <activity android:name=".ButtonActivity" android:exported="true" />
         <activity android:name=".SmokeActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

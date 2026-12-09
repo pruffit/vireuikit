@@ -1,0 +1,5 @@
+<resources>
+    <string name="continue_action">Continue to the next track</string>
+    <string name="unavailable_action">Unavailable</string>
+    <string name="activation_count">Activations: %1$d</string>
+</resources>
