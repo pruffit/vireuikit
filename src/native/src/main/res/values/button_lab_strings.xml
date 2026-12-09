@@ -3,5 +3,12 @@
     <string name="unavailable_action">Unavailable</string>
     <string name="play_action">Play</string>
     <string name="glass_toggle">Glass</string>
+    <string name="next_track">Next track</string>
+    <string name="track_northbound">Northbound</string>
+    <string name="track_night_bus">Night Bus</string>
+    <string name="track_field_notes">Field Notes · Quiet mix</string>
+    <string name="track_signal_coast">Signal Coast · Evening mix</string>
+    <string name="track_north_duration">3:28</string>
+    <string name="track_night_duration">4:56</string>
     <string name="activation_count">Activations: %1$d</string>
 </resources>

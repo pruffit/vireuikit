@@ -82,7 +82,25 @@ The reference configuration is `VireMusic_Test` on API 36 at 440 × 800 px,
 160 dpi, default font scale and English labels. The pixel samples in the
 check assume that density and font scale.
 
-This lab covers resting and held glass on a generated backdrop. Continuous
-spring and material transitions, label defocus, live host capture, adaptive
-input tiers, icon button, menu, web render parity and release frame measurements remain in
+## Glass over a changing track row
+
+```sh
+adb shell am start -n dev.vireuikit.androidlab/.GlassButtonActivity --ez trackBackdrop true
+npm run check:track-glass
+```
+
+In the scene, tap **Glass** and then **Next track**. The same Android button
+switches the title, subtitle, art color and duration of the visible track row.
+The backdrop records those native child views into a RenderNode when they
+change and the AGSL lens samples that node. The button and its label stay in
+the foreground. The capture is scoped to the lab's own view subtree.
+
+On the reference AVD, the check taps through both tracks and back. It saves
+the source, VireGlass backdrop-only and active-glass frames and accessibility
+trees in `build/track-glass-check/`. It verifies changes inside and outside
+the lens, the current capture in backdrop-only mode and exactly one native
+activation per tap.
+
+Continuous spring and material transitions, label defocus, adaptive input tiers,
+icon button, menu, web render parity and release frame measurements remain in
 [#24](https://github.com/pruffit/vireuikit/issues/24).

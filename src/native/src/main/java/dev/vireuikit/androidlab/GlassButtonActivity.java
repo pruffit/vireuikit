@@ -29,21 +29,29 @@ public final class GlassButtonActivity extends Activity {
         super.onCreate(state);
         float density = getResources().getDisplayMetrics().density;
         boolean reverseStripes = getIntent().getBooleanExtra("reverseStripes", false);
+        boolean trackBackdrop = getIntent().getBooleanExtra("trackBackdrop", false);
+        boolean rawBackdrop = trackBackdrop && getIntent().getBooleanExtra("rawBackdrop", false);
         FrameLayout root = new FrameLayout(this);
-        root.addView(new StripeView(this, reverseStripes), new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
-        StripeView glass = new StripeView(this, reverseStripes);
+        TrackBackdrop tracks = trackBackdrop ? new TrackBackdrop(this) : null;
+        View source = tracks != null ? tracks : new StripeView(this, reverseStripes);
+        root.addView(source, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        View glass = tracks != null ? tracks.replayView() : new StripeView(this, reverseStripes);
         glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         root.addView(glass, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
         VireButton action = new VireButton(this);
-        action.setText(getIntent().getBooleanExtra("shortLabel", false)
-            ? R.string.play_action : R.string.continue_action);
+        int label = getIntent().getBooleanExtra("shortLabel", false)
+            ? R.string.play_action : R.string.continue_action;
+        action.setText(trackBackdrop ? R.string.next_track : label);
         root.addView(action, wrap(Gravity.CENTER));
 
         TextView count = new TextView(this);
         count.setBackgroundColor(PAPER);
         count.setText(getString(R.string.activation_count, activations));
-        action.setOnClickListener(view -> count.setText(getString(R.string.activation_count, ++activations)));
+        action.setOnClickListener(view -> {
+            if (tracks != null) tracks.advance();
+            count.setText(getString(R.string.activation_count, ++activations));
+        });
         FrameLayout.LayoutParams counter = wrap(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         counter.bottomMargin = Math.round(64 * density);
         root.addView(count, counter);
@@ -62,8 +70,8 @@ public final class GlassButtonActivity extends Activity {
         bindLens(root, action, glass, rest, held, density);
         boolean enabled = backdropOnly || getIntent().getBooleanExtra("glass", false);
         toggle.setChecked(enabled);
-        showGlass(action, glass, enabled);
-        toggle.setOnCheckedChangeListener((view, checked) -> showGlass(action, glass, checked));
+        showGlass(action, glass, tracks, enabled, rawBackdrop);
+        toggle.setOnCheckedChangeListener((view, checked) -> showGlass(action, glass, tracks, checked, rawBackdrop));
         setContentView(root);
     }
 
@@ -78,7 +86,7 @@ public final class GlassButtonActivity extends Activity {
         }
     }
 
-    private static void bindLens(FrameLayout root, VireButton action, StripeView glass,
+    private static void bindLens(FrameLayout root, VireButton action, View glass,
                                  LensState rest, LensState held, float density) {
         Rect bounds = new Rect();
         Rect previous = new Rect();
@@ -113,8 +121,10 @@ public final class GlassButtonActivity extends Activity {
         });
     }
 
-    private static void showGlass(VireButton action, StripeView glass, boolean enabled) {
-        action.setPlainBodyVisible(!enabled);
+    private static void showGlass(VireButton action, View glass, TrackBackdrop tracks,
+                                  boolean enabled, boolean rawBackdrop) {
+        action.setPlainBodyVisible(!enabled && !rawBackdrop);
+        if (tracks != null) tracks.setCaptureEnabled(enabled);
         glass.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE);
     }
 
