@@ -51,7 +51,33 @@ input, and captures rest, hold, leave and keyboard focus in `build/button-check/
 It verifies activation count, disabled behavior, minimum target size, press
 growth, cancellation when reentering after a leave, and the focus outline.
 
-This slice covers the default plain labeled touch button, with immediate state
-feedback. Glass opt-in and its material and motion states, adaptive input tiers,
-icon button, menu, web render parity, and release frame measurements remain in
+The default labeled touch button has immediate state feedback.
+
+## Glass on the action button
+
+```sh
+adb shell am start -n dev.vireuikit.androidlab/.GlassButtonActivity
+npm run check:button-glass
+```
+
+Tap **Glass** to place the resting control material behind the same Android
+`VireButton`. The scene starts in plain mode and uses generated stripes as a
+known backdrop. The label and focus ring stay above the lens. The lens reads
+the button's measured body bounds. Its width-dependent material uniforms also
+come from VireGlass's adapter. The build samples widths at 1 dp intervals up
+to 1024 dp and the lab interpolates fractional widths.
+
+The check uses real taps to opt in and activate the button, then saves PNGs
+and accessibility snapshots in `build/glass-button-check/`. It verifies the
+lens boundary on a short and a long label, checks sampled ink contrast and
+compares stripe transitions using the normal and inverse stripe phases. The
+backdrop-only render establishes the undisplaced stripe boundaries.
+
+The reference configuration is `VireMusic_Test` on API 36 at 440 × 800 px,
+160 dpi, default font scale and English labels. The pixel samples in the
+check assume that density and font scale.
+
+This lab covers the resting glass material on a generated backdrop. The
+material response in motion, live host capture, adaptive input tiers, icon
+button, menu, web render parity and release frame measurements remain in
 [#24](https://github.com/pruffit/vireuikit/issues/24).

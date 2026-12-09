@@ -4,7 +4,8 @@
   "private": true,
   "scripts": {
     "check:android": "node check-android.mjs",
-    "check:button": "node check-button.mjs"
+    "check:button": "node check-button.mjs",
+    "check:button-glass": "node check-button-glass.mjs"
   },
   "dependencies": {
     "vireglass": "3.7.0"

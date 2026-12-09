@@ -1,5 +1,7 @@
 <resources>
     <string name="continue_action">Continue to the next track</string>
     <string name="unavailable_action">Unavailable</string>
+    <string name="play_action">Play</string>
+    <string name="glass_toggle">Glass</string>
     <string name="activation_count">Activations: %1$d</string>
 </resources>

@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -21,6 +22,7 @@ public final class VireButton extends Button {
     private static final int[] ENABLED_STATE = { android.R.attr.state_enabled };
     private final float density;
     private final float maxScale = 1f + TouchButtonModel.PRESS_GROWTH;
+    private boolean plainBodyVisible = true;
 
     public VireButton(Context context) {
         super(context);
@@ -56,34 +58,56 @@ public final class VireButton extends Button {
         super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightSpec);
     }
 
+    /** Bounds of the visible body in local pixels, also used by the plain drawable. */
+    public void copyBodyBounds(Rect out) {
+        float scale = isEnabled() && isPressed() ? maxScale : 1f;
+        copyBodyBounds(out, scale);
+    }
+
+    public void copyRestingBodyBounds(Rect out) {
+        copyBodyBounds(out, 1f);
+    }
+
+    private void copyBodyBounds(Rect out, float scale) {
+        float x = getWidth() / 2f;
+        float y = getHeight() / 2f;
+        float halfWidth = Math.max(0, (x - dp(FOCUS_INSET_DP)) / maxScale) * scale;
+        float halfHeight = dp(TouchButtonModel.HEIGHT_DP) * scale / 2f;
+        out.set(Math.round(x - halfWidth), Math.round(y - halfHeight),
+            Math.round(x + halfWidth), Math.round(y + halfHeight));
+    }
+
+    /** The host may draw a body underneath this button. Keep its label and focus ring above it. */
+    public void setPlainBodyVisible(boolean visible) {
+        if (plainBodyVisible == visible) return;
+        plainBodyVisible = visible;
+        invalidate();
+    }
+
     private final class Capsule extends Drawable {
         private final GradientDrawable fill = new GradientDrawable();
         private final GradientDrawable outline = new GradientDrawable();
+        private final Rect body = new Rect();
 
         @Override
         public void draw(Canvas canvas) {
             boolean pressed = isEnabled() && isPressed();
             float scale = pressed ? maxScale : 1f;
-            float x = getBounds().exactCenterX();
-            float y = getBounds().exactCenterY();
-            float halfWidth = Math.max(0, (x - dp(FOCUS_INSET_DP)) / maxScale) * scale;
-            float halfHeight = dp(TouchButtonModel.HEIGHT_DP) * scale / 2f;
+            copyBodyBounds(body);
             float radius = dp(TouchButtonModel.RADIUS_DP) * scale;
-            int left = Math.round(x - halfWidth);
-            int right = Math.round(x + halfWidth);
-            int top = Math.round(y - halfHeight);
-            int bottom = Math.round(y + halfHeight);
             int ink = getTextColors().getColorForState(ENABLED_STATE, getCurrentTextColor());
 
-            fill.setBounds(left, top, right, bottom);
-            fill.setCornerRadius(radius);
-            int opacity = Math.round(Color.alpha(ink) * (pressed ? 0.24f : 0.10f));
-            fill.setColor(Color.argb(opacity, Color.red(ink), Color.green(ink), Color.blue(ink)));
-            fill.draw(canvas);
+            if (plainBodyVisible) {
+                fill.setBounds(body);
+                fill.setCornerRadius(radius);
+                int opacity = Math.round(Color.alpha(ink) * (pressed ? 0.24f : 0.10f));
+                fill.setColor(Color.argb(opacity, Color.red(ink), Color.green(ink), Color.blue(ink)));
+                fill.draw(canvas);
+            }
 
             if (isEnabled() && isFocused() && !isInTouchMode()) {
                 int inset = Math.round(dp(FOCUS_INSET_DP));
-                outline.setBounds(left - inset, top - inset, right + inset, bottom + inset);
+                outline.setBounds(body.left - inset, body.top - inset, body.right + inset, body.bottom + inset);
                 outline.setCornerRadius(radius + inset);
                 outline.setStroke(Math.round(dp(2f)), ink);
                 outline.draw(canvas);
