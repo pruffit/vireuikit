@@ -101,6 +101,26 @@ trees in `build/track-glass-check/`. It verifies changes inside and outside
 the lens, the current capture in backdrop-only mode and exactly one native
 activation per tap.
 
-Continuous spring and material transitions, label defocus, adaptive input tiers,
-icon button, menu, web render parity and release frame measurements remain in
-[#24](https://github.com/pruffit/vireuikit/issues/24).
+## Icon action over the track row
+
+```sh
+adb shell am start -n dev.vireuikit.androidlab/.GlassButtonActivity --ez trackBackdrop true --ez iconButton true
+npm run check:icon-glass
+```
+
+Tap **Glass**, then hold and release the **Next track** icon. This touch variant
+uses the kit's 44 dp circular body, 22 dp glyph box and roughly 18% held growth.
+The glyph dims and defocuses during the hold and lies above the sampled track pixels.
+Android exposes the icon as the named **Next track** button and keeps a fixed
+touch target of at least 48 dp.
+
+The check saves rest, held, cancelled and track-change frames and accessibility
+trees in `build/icon-glass-check/`. It verifies named native activation,
+activation at the edge of the hit target, cancellation, visible held growth,
+glyph edge softening, material changes and the response to the changing row
+under the lens. The body is drawn by the published AGSL material. The separate
+web body veil is outside this native check.
+
+Continuous spring and material transitions, finger pull, text-button defocus,
+other icon tiers and accessibility modes, adaptive input tiers, menu, web render
+parity and release frame measurements remain in [#24](https://github.com/pruffit/vireuikit/issues/24).

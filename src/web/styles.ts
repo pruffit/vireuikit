@@ -1,5 +1,6 @@
 import { NAV_SIZES } from '../kit/nav';
 import { SURFACE_INK } from '../kit/sheet';
+import { ICON_DISABLED_INK_OPACITY, ICON_PRESS_INK_LOSS } from '../kit/icon-ink';
 
 const HOST = ':is(vire-button,vire-icon-button)[data-vk]';
 const BODY = `${HOST}>button`;
@@ -37,10 +38,10 @@ ${BODY}{appearance:none;-webkit-appearance:none;box-sizing:border-box;margin:0;b
  transform:scale(calc(1 + var(--vk-press)*var(--vk-grow)))}
 vire-icon-button[data-vk]>button{padding:0;width:var(--vk-height)}
 ${BODY}>svg{width:var(--vk-icon);height:var(--vk-icon);flex:none;
- opacity:calc((1 - var(--vk-press)*.45)*var(--vk-carry));filter:blur(calc((var(--vk-press)*var(--vk-defocus) + (1 - var(--vk-carry))*4)*1px))}
+ opacity:calc((1 - var(--vk-press)*${ICON_PRESS_INK_LOSS})*var(--vk-carry));filter:blur(calc((var(--vk-press)*var(--vk-defocus) + (1 - var(--vk-carry))*4)*1px))}
 ${BODY}:disabled{cursor:default}
 ${HOST}[data-disabled]>button{-webkit-text-fill-color:color-mix(in srgb,currentColor 40%,transparent)}
-${HOST}[data-disabled]>button>svg{opacity:.4}
+${HOST}[data-disabled]>button>svg{opacity:${ICON_DISABLED_INK_OPACITY}}
 ${HOST}[data-focus]>button{outline:2px solid currentColor;outline-offset:2px}
 
 ${HOST}[data-surface=glass]>button{color:var(--vireglass-ink-color,inherit);

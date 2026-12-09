@@ -13,6 +13,7 @@ import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import dev.vireuikit.controls.VireButton;
+import dev.vireuikit.controls.VireIconButton;
 import org.json.JSONObject;
 import java.util.Objects;
 
@@ -30,6 +31,7 @@ public final class GlassButtonActivity extends Activity {
         float density = getResources().getDisplayMetrics().density;
         boolean reverseStripes = getIntent().getBooleanExtra("reverseStripes", false);
         boolean trackBackdrop = getIntent().getBooleanExtra("trackBackdrop", false);
+        boolean iconButton = trackBackdrop && getIntent().getBooleanExtra("iconButton", false);
         boolean rawBackdrop = trackBackdrop && getIntent().getBooleanExtra("rawBackdrop", false);
         FrameLayout root = new FrameLayout(this);
         TrackBackdrop tracks = trackBackdrop ? new TrackBackdrop(this) : null;
@@ -39,10 +41,12 @@ public final class GlassButtonActivity extends Activity {
         glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         root.addView(glass, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
-        VireButton action = new VireButton(this);
+        VireButton action = iconButton
+            ? new VireIconButton(this, getDrawable(R.drawable.ic_next_track), getText(R.string.next_track))
+            : new VireButton(this);
         int label = getIntent().getBooleanExtra("shortLabel", false)
             ? R.string.play_action : R.string.continue_action;
-        action.setText(trackBackdrop ? R.string.next_track : label);
+        if (!iconButton) action.setText(trackBackdrop ? R.string.next_track : label);
         root.addView(action, wrap(Gravity.CENTER));
 
         TextView count = new TextView(this);
@@ -64,7 +68,7 @@ public final class GlassButtonActivity extends Activity {
         root.addView(toggle, control);
 
         boolean backdropOnly = getIntent().getBooleanExtra("backdropOnly", false);
-        JSONObject lens = LensShader.readConfig(this, "button-lens.json");
+        JSONObject lens = LensShader.readConfig(this, iconButton ? "icon-lens.json" : "button-lens.json");
         LensState rest = new LensState(this, lens, "rest", density, backdropOnly);
         LensState held = new LensState(this, lens, "held", density, backdropOnly);
         bindLens(root, action, glass, rest, held, density);
