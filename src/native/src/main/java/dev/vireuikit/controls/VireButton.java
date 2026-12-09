@@ -61,14 +61,6 @@ public final class VireButton extends Button {
     /** Bounds of the visible body in local pixels, also used by the plain drawable. */
     public void copyBodyBounds(Rect out) {
         float scale = isEnabled() && isPressed() ? maxScale : 1f;
-        copyBodyBounds(out, scale);
-    }
-
-    public void copyRestingBodyBounds(Rect out) {
-        copyBodyBounds(out, 1f);
-    }
-
-    private void copyBodyBounds(Rect out, float scale) {
         float x = getWidth() / 2f;
         float y = getHeight() / 2f;
         float halfWidth = Math.max(0, (x - dp(FOCUS_INSET_DP)) / maxScale) * scale;

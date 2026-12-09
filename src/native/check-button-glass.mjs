@@ -37,6 +37,10 @@ function click({ x, y }) {
   shell('input', 'tap', String(x), String(y));
 }
 
+function motion(action, x, y) {
+  shell('input', 'motionevent', action, String(x), String(y));
+}
+
 async function open(short, backdropOnly, reverse = false) {
   const output = shell('am', 'start', '-S', '-W', '-n', component,
     '--ez', 'shortLabel', String(short), '--ez', 'backdropOnly', String(backdropOnly),
@@ -55,6 +59,81 @@ function tone(image, x, y) {
   const offset = (y * image.width + x) * 4;
   const [r, g, b] = image.data.subarray(offset, offset + 3);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function sameBody(first, second, box) {
+  for (let y = box.top; y < box.bottom; y++) {
+    const start = (y * first.width + box.left) * 4;
+    const end = (y * first.width + box.right) * 4;
+    assert(first.data.subarray(start, end).equals(second.data.subarray(start, end)),
+      'The button did not return to its original resting pixels');
+  }
+}
+
+async function holdAndRelease(box, rest) {
+  let down = false;
+  const start = () => {
+    motion('DOWN', box.x, box.y);
+    down = true;
+  };
+  const finish = () => {
+    motion('UP', box.x, box.y);
+    down = false;
+  };
+  try {
+    start();
+    await setTimeout(300);
+    const held = capture('long-held');
+    node('Activations: 0', readUi('long-held'));
+    finish();
+    node('Activations: 1', readUi('long-released'));
+    sameBody(rest, capture('long-released'), box);
+
+    start();
+    await setTimeout(200);
+    motion('MOVE', box.x, box.top - 20);
+    await setTimeout(200);
+    sameBody(rest, capture('long-cancelled'), box);
+    motion('MOVE', box.x, box.y);
+    finish();
+    node('Activations: 1', readUi('long-cancelled'));
+
+    start();
+    await setTimeout(200);
+    motion('CANCEL', box.x, box.y);
+    down = false;
+    node('Activations: 1', readUi('long-system-cancel'));
+    sameBody(rest, capture('long-system-cancel'), box);
+    const pid = shell('pidof', 'dev.vireuikit.androidlab').trim();
+    const report = adb('logcat', '-d', '--pid', pid, '-s', 'VireButtonLens').toString();
+    writeFileSync(evidence + '/long-material.log', report);
+    const indices = [...report.matchAll(/u_ior=([\d.]+)/g)].map(([, value]) => Number(value));
+    assert(indices[1] > indices[0], 'The held material must change refraction index');
+    assert.deepEqual(indices, [indices[0], indices[1], indices[0], indices[1], indices[0], indices[1], indices[0]],
+      'Expected to restore resting optics after release, leave and external cancellation');
+    return held;
+  } finally {
+    if (down) motion('CANCEL', box.x, box.y);
+  }
+}
+
+function heldGeometry(rest, held, neutral, box) {
+  const heights = [rest, held].map(img => {
+    const visible = [];
+    for (let y = box.top; y < box.bottom; y++) {
+      if (Math.abs(y - box.y) < 10) continue;
+      let changed = 0;
+      for (let x = box.x - 12; x <= box.x + 12; x++) {
+        if (Math.abs(tone(img, x, y) - tone(neutral, x, y)) >= 8) changed++;
+      }
+      if (changed >= 5) visible.push(y);
+    }
+    assert(visible.some(y => y < box.y) && visible.some(y => y > box.y), 'Missing lens silhouette');
+    return visible.at(-1) - visible[0] + 1;
+  });
+  assert(heights[1] > heights[0] && Math.abs(heights[1] / heights[0] - 1.06) <= 0.045,
+    'Held lens did not grow by about six percent: ' + heights.join(' -> '));
+  return heights;
 }
 
 function compare(off, on, neutral, reversed, box) {
@@ -134,8 +213,9 @@ async function run(short) {
   assert.equal(node(label, enabled).bounds, action.bounds, 'Turning on glass changed the hit target');
   const on = capture(name + '-on');
   node('Activations: 0', enabled);
+  const held = short ? null : await holdAndRelease(box, on);
   click(box);
-  node('Activations: 1', readUi(name + '-activation'));
+  node(short ? 'Activations: 1' : 'Activations: 2', readUi(name + '-activation'));
   click(bounds(toggle));
   assert.equal(node('Glass', readUi()).checked, 'false');
   await open(short, true);
@@ -146,7 +226,11 @@ async function run(short) {
   await open(short, false, true);
   readUi();
   const reversed = capture(name + '-reversed');
-  return { target: box.right - box.left, ...compare(off, on, neutral, reversed, box) };
+  return {
+    target: box.right - box.left,
+    ...compare(off, on, neutral, reversed, box),
+    ...(held ? { heldHeight: heldGeometry(on, held, neutral, box) } : {}),
+  };
 }
 
 const long = await run(false);

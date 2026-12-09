@@ -11,6 +11,7 @@ final class ButtonLensWidths {
     private final int start;
     private final JSONArray values;
     private final JSONArray channels;
+    private final double ior;
 
     ButtonLensWidths(JSONObject lens) {
         try {
@@ -18,6 +19,7 @@ final class ButtonLensWidths {
             start = widths.getInt("start");
             values = widths.getJSONArray("values");
             channels = widths.getJSONArray("channels");
+            ior = lens.getJSONObject("uniforms").getJSONArray("u_ior").getDouble(0);
         } catch (JSONException e) {
             throw new IllegalStateException("Could not read button lens widths", e);
         }
@@ -32,7 +34,7 @@ final class ButtonLensWidths {
         try {
             JSONArray atLower = values.getJSONArray(lower);
             JSONArray atUpper = values.getJSONArray(upper);
-            StringBuilder sample = new StringBuilder("widthDp=").append(dp);
+            StringBuilder sample = new StringBuilder("widthDp=").append(dp).append(" u_ior=").append(ior);
             for (int i = 0; i < channels.length(); i++) {
                 String name = channels.getString(i);
                 double a = atLower.getDouble(i);

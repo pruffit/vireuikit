@@ -14,11 +14,12 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import dev.vireuikit.controls.VireButton;
 import org.json.JSONObject;
+import java.util.Objects;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
-/** Lab-only resting lens on a real VireButton over a known backdrop. */
+/** Lab-only lens on a real VireButton over a known backdrop. */
 public final class GlassButtonActivity extends Activity {
     private static final int PAPER = 0xffeeeeee;
     private int activations;
@@ -56,8 +57,9 @@ public final class GlassButtonActivity extends Activity {
 
         boolean backdropOnly = getIntent().getBooleanExtra("backdropOnly", false);
         JSONObject lens = LensShader.readConfig(this, "button-lens.json");
-        RuntimeShader shader = LensShader.load(this, lens, density, backdropOnly);
-        bindLens(root, action, glass, shader, new ButtonLensWidths(lens), density);
+        LensState rest = new LensState(this, lens, "rest", density, backdropOnly);
+        LensState held = new LensState(this, lens, "held", density, backdropOnly);
+        bindLens(root, action, glass, rest, held, density);
         boolean enabled = backdropOnly || getIntent().getBooleanExtra("glass", false);
         toggle.setChecked(enabled);
         showGlass(action, glass, enabled);
@@ -65,10 +67,20 @@ public final class GlassButtonActivity extends Activity {
         setContentView(root);
     }
 
+    private static final class LensState {
+        final RuntimeShader shader;
+        final ButtonLensWidths optics;
+
+        LensState(Context context, JSONObject lens, String name, float density, boolean backdropOnly) {
+            JSONObject state = Objects.requireNonNull(lens.optJSONObject(name), name);
+            shader = LensShader.load(context, state, density, backdropOnly);
+            optics = new ButtonLensWidths(state);
+        }
+    }
+
     private static void bindLens(FrameLayout root, VireButton action, StripeView glass,
-                                 RuntimeShader shader, ButtonLensWidths optics, float density) {
+                                 LensState rest, LensState held, float density) {
         Rect bounds = new Rect();
-        Rect restingBounds = new Rect();
         Rect previous = new Rect();
         int[] previousScene = new int[3];
         root.getViewTreeObserver().addOnPreDrawListener(() -> {
@@ -78,11 +90,14 @@ public final class GlassButtonActivity extends Activity {
             int width = glass.getWidth();
             int height = glass.getHeight();
             if (bounds.isEmpty() || width <= 0 || height <= 0) return true;
-            action.copyRestingBodyBounds(restingBounds);
-            boolean widthChanged = restingBounds.width() != previousScene[2];
-            if (widthChanged) optics.apply(shader, restingBounds.width(), density);
-            if (widthChanged || !bounds.equals(previous) ||
+            boolean pressed = action.isEnabled() && action.isPressed();
+            int state = pressed ? 1 : 0;
+            boolean materialChanged = state != previousScene[2] || bounds.width() != previous.width();
+            if (materialChanged || !bounds.equals(previous) ||
                 width != previousScene[0] || height != previousScene[1]) {
+                LensState lens = pressed ? held : rest;
+                RuntimeShader shader = lens.shader;
+                if (materialChanged) lens.optics.apply(shader, bounds.width(), density);
                 float halfW = bounds.width() / 2f;
                 float halfH = bounds.height() / 2f;
                 shader.setFloatUniform("u_halfSize", halfW, halfH);
@@ -92,7 +107,7 @@ public final class GlassButtonActivity extends Activity {
                 previous.set(bounds);
                 previousScene[0] = width;
                 previousScene[1] = height;
-                previousScene[2] = restingBounds.width();
+                previousScene[2] = state;
             }
             return true;
         });
