@@ -1,0 +1,29 @@
+plugins {
+    id 'com.android.application' version '8.12.0'
+}
+
+def generatedAssets = layout.buildDirectory.dir('generated/glass-assets')
+
+android {
+    namespace 'dev.vireuikit.androidlab'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'dev.vireuikit.androidlab'
+        minSdk 33
+        targetSdk 36
+    }
+
+    sourceSets.main.assets.srcDir(generatedAssets)
+}
+
+tasks.register('generateGlassAssets', Exec) {
+    inputs.files('generate-glass.mjs', 'package-lock.json')
+    inputs.dir('node_modules/vireglass/dist')
+    outputs.dir(generatedAssets)
+    commandLine 'node', 'generate-glass.mjs', generatedAssets.get().asFile.absolutePath
+}
+
+tasks.named('preBuild').configure {
+    dependsOn('generateGlassAssets')
+}

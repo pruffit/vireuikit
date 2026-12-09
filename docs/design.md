@@ -25,7 +25,7 @@ spec) lives outside this repository; this document only covers the code.
 |---|---|---|
 | `src/kit/` | Model: kinds, states, material per state (`atom.ts`), growth morph (`morph.ts`), the menu's keyboard, placement and surface (`menu.ts`), sizes in dp (`sizes.ts`), behaviours as pure state machines (`behavior/`), accessibility modes, the adaptive model (`adaptive/`) and boxes (`geometry.ts`) | yes, `vireuikit` |
 | `src/web/` | Custom elements (`<vire-button>`, `<vire-icon-button>`, `<vire-menu>`, …). Each wraps native markup passed as light DOM, upgrades it, attaches glass with `vireglass/dom` where the atom is a navigation-layer piece, and drives states from the model. `environment.ts` collects the adaptive context (input layers, viewport segments) | yes, `vireuikit/web` |
-| `src/native/` | Android target, after the web | not started; will be `vireuikit/native` |
+| `src/native/` | [Android lab](../src/native/README.md) for the VireGlass AGSL path | no |
 | `lab/` | The test environment: a Vite app with a gallery per atom (every state, forced via URL), backdrops, accessibility toggles, glass on/off, an interaction sandbox, a reference viewer and the adaptive stage | no |
 | `tests/lab/` | Playwright tests against the lab: behaviour (`*behavior.spec.ts`) and visual snapshots (`*visual.spec.ts`) | no |
 

@@ -1,0 +1,14 @@
+{
+  "name": "vireuikit-android-lab",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "check:android": "node check-android.mjs"
+  },
+  "dependencies": {
+    "vireglass": "3.7.0"
+  },
+  "devDependencies": {
+    "pngjs": "7.0.0"
+  }
+}
