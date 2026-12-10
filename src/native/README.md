@@ -154,3 +154,19 @@ Menu growth, full keyboard navigation, continuous spring
 and material transitions, finger pull, text-button defocus, other tiers and
 accessibility modes, web render parity, and release frame measurements remain in
 [#24](https://github.com/pruffit/vireuikit/issues/24).
+
+### Window width class
+
+Append `--ez widthClass true` to the same activity command to show the current
+window width class. Android resolves the width of the app's laid-out content
+in dp using the thresholds from the kit. The track and the open menu stay in
+the current activity as the window changes size at fixed density.
+
+On the reference AVD, `npm run check:window-width` temporarily resizes the
+display to give the live app 599, 600, and 599 dp. It checks the class, the
+focused menu item, its 48 dp target, the trigger anchor, and the active track
+after dismissal. Frames, XML, and the original size override are saved under
+`build/window-width-check/`. The script restores the display override when
+it exits normally or fails an assertion. After an interrupted process, use
+the saved `original-size.json` with `adb shell wm size <previous>` (or
+`adb shell wm size reset` when the saved override is null).

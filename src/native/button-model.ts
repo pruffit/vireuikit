@@ -3,6 +3,7 @@ import { pressResponse } from '../kit/response';
 import { ICON_DISABLED_INK_OPACITY, ICON_PRESS_INK_LOSS } from '../kit/icon-ink';
 import { atomMaterial, ATOM_AT_REST } from '../kit/atom';
 import { menuMaterial } from '../kit/menu';
+export { WIDTH_BREAKPOINTS } from '../kit/adaptive/classes';
 import { debugIndex, resolveOptics, toLensProps, VIREGLASS_CONTROL_MATERIAL } from 'vireglass';
 
 const input = { touch: true };

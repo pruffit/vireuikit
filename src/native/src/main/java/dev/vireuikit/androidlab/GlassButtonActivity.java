@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RuntimeShader;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -17,6 +18,7 @@ import dev.vireuikit.controls.VireButton;
 import dev.vireuikit.controls.VireIconButton;
 import org.json.JSONObject;
 import java.util.Objects;
+import java.util.Locale;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -86,6 +88,7 @@ public final class GlassButtonActivity extends Activity {
         if (trackMenu) {
             menu = new TrackMenu(this, root, scene, action, glass, rawBackdrop, backdropOnly, edgeMenu, advance);
             action.setOnClickListener(view -> menu.open());
+            if (getIntent().getBooleanExtra("widthClass", false)) showWindowClass(root, scene);
         } else {
             action.setOnClickListener(view -> advance.run());
         }
@@ -94,6 +97,23 @@ public final class GlassButtonActivity extends Activity {
         showGlass(action, glass, tracks, enabled, rawBackdrop);
         toggle.setOnCheckedChangeListener((view, checked) -> showGlass(action, glass, tracks, checked, rawBackdrop));
         setContentView(root);
+    }
+
+    private void showWindowClass(FrameLayout root, FrameLayout scene) {
+        TextView status = new TextView(this);
+        FrameLayout.LayoutParams placement = wrap(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        placement.topMargin = Math.round(100 * getResources().getDisplayMetrics().density);
+        scene.addView(status, placement);
+        root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int width = right - left;
+            if (width <= 0 || width == oldRight - oldLeft) return;
+            float density = view.getResources().getDisplayMetrics().density;
+            float widthDp = width / density;
+            String widthClass = WindowWidthClass.fromDp(widthDp).name().toLowerCase(Locale.ROOT);
+            status.setText(getString(R.string.window_width_class, widthClass));
+            Log.d("WindowWidthClass", "widthPx=" + width + " density=" + density +
+                " widthDp=" + widthDp + " class=" + widthClass);
+        });
     }
 
     private static final class LensState {

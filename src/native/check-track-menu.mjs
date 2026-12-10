@@ -6,18 +6,22 @@ import { build } from 'esbuild';
 import { PNG } from 'pngjs';
 
 const app = 'dev.vireuikit.androidlab';
-const evidence = 'build/track-menu-check';
+const adaptive = process.argv.includes('--adaptive');
+const evidence = adaptive ? 'build/window-width-check' : 'build/track-menu-check';
 const dumpPath = '/data/local/tmp/vireuikit-track-menu.xml';
 const adb = (...args) => execFileSync('adb', args, { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
 const shell = (...args) => adb('shell', ...args).toString();
 mkdirSync(evidence, { recursive: true });
 
 const reference = await build({
-  stdin: { contents: "export { menuPlacement } from '../kit/menu.ts';", resolveDir: process.cwd() },
+  stdin: {
+    contents: "export { menuPlacement } from '../kit/menu.ts'; export { widthClass } from '../kit/adaptive/classes.ts';",
+    resolveDir: process.cwd(),
+  },
   alias: { vireglass: fileURLToPath(import.meta.resolve('vireglass')) },
   bundle: true, format: 'esm', platform: 'node', write: false,
 });
-const { menuPlacement } = await import('data:text/javascript;base64,' +
+const { menuPlacement, widthClass } = await import('data:text/javascript;base64,' +
   Buffer.from(reference.outputFiles[0].contents).toString('base64'));
 
 function readUi(name) {
@@ -48,11 +52,11 @@ function tap(target) {
   shell('input', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
 }
 
-function capture(name) {
+function capture(name, width = 440) {
   const png = adb('exec-out', 'screencap', '-p');
   writeFileSync(evidence + '/' + name + '.png', png);
   const image = PNG.sync.read(png);
-  assert.deepEqual([image.width, image.height], [440, 800], 'Use the 440 × 800 reference AVD');
+  assert.deepEqual([image.width, image.height], [width, 800], 'Unexpected reference AVD screenshot size');
   return image;
 }
 
@@ -81,6 +85,9 @@ function menuItems(opened, edge = false) {
   assert.equal(disabled.class, 'android.widget.Button');
   assert.equal(disabled.enabled, 'false');
   assert.equal(disabled.focusable, 'false');
+  const [disabledLeft, disabledTop, disabledRight, disabledBottom] = bounds(disabled);
+  assert(disabledRight - disabledLeft >= 48 && disabledBottom - disabledTop >= 48,
+    'Expected the disabled menu item to retain its 48 dp layout');
   const row = opened.find(node => node.class === 'android.widget.LinearLayout');
   assert(row, 'Expected the native menu panel');
   return { next, disabled, panel: bounds(row) };
@@ -113,6 +120,7 @@ function keyboardRoundTrip(closed) {
 function launch(mode, edge = false) {
   const result = shell('am', 'start', '-S', '-W', '-n', app + '/.GlassButtonActivity',
     '--ez', 'trackBackdrop', 'true', '--ez', 'trackMenu', 'true',
+    '--ez', 'widthClass', String(adaptive),
     '--ez', 'edgeMenu', String(edge),
     '--ez', 'rawBackdrop', String(mode === 'source'), '--ez', 'backdropOnly', String(mode === 'passthrough'));
   assert.match(result, /^Status: ok\s*$/m);
@@ -176,6 +184,59 @@ function pixelDelta(first, second, i) {
     Math.abs(first.data[i + 1] - second.data[i + 1]), Math.abs(first.data[i + 2] - second.data[i + 2]));
 }
 
+function adaptiveRoundTrip() {
+  assert.match(adb('emu', 'avd', 'name').toString(), /^VireMusic_Test\s/m);
+  const density = shell('wm', 'density');
+  assert.equal((density.match(/Override density: (\d+)/) ?? density.match(/Physical density: (\d+)/))?.[1], '160');
+  const previous = shell('wm', 'size').match(/Override size: (\d+x\d+)/)?.[1];
+  const steps = [];
+  writeFileSync(evidence + '/original-size.json', JSON.stringify({ previous: previous ?? null }) + '\n');
+  try {
+    shell('wm', 'size', '599x800');
+    let closed = launch('glass');
+    node(closed, 'Window width class: compact');
+    tap(open(closed, 'before-advance').next);
+    closed = readUi('track-advanced');
+    assertClosed(closed, 1, 'Night Bus');
+    for (let attempt = 0; attempt < 3 && node(closed, 'Track options').focused !== 'true'; attempt++) {
+      shell('input', 'keyevent', 'KEYCODE_TAB');
+      closed = readUi();
+    }
+    assert.equal(node(closed, 'Track options').focused, 'true');
+    shell('input', 'keyevent', 'KEYCODE_ENTER');
+    const pid = shell('pidof', app).trim();
+    for (const [step, width] of [[0, 599], [1, 600], [2, 599]]) {
+      if (step) shell('wm', 'size', width + 'x800');
+      const name = step + '-' + width;
+      const opened = menuItems(readUi(name));
+      assert.equal(opened.next.focused, 'true', 'Resize lost the focused menu item');
+      assert.equal(shell('pidof', app).trim(), pid);
+      const placement = measuredPlacement(opened);
+      assert.equal(placement.viewport.width, width);
+      const log = adb('logcat', '-d', '--pid', pid, '-s', 'WindowWidthClass').toString();
+      const recorded = [...log.matchAll(/widthPx=(\d+) density=([\d.]+) widthDp=([\d.]+) class=(\w+)/g)].at(-1)?.slice(1);
+      assert.deepEqual(recorded, [String(width), '1.0', width + '.0', widthClass(width)]);
+      capture(name, width);
+      steps.push({ name, widthDp: width, widthClass: recorded[3], placement });
+    }
+    shell('input', 'keyevent', 'KEYCODE_ESCAPE');
+    closed = readUi('dismissed-after-resize');
+    assertClosed(closed, 1, 'Night Bus');
+    assert.equal(node(closed, 'Track options').focused, 'true');
+    node(closed, 'Window width class: compact');
+  } finally {
+    shell('wm', 'size', previous ?? 'reset');
+    const restored = shell('wm', 'size').match(/Override size: (\d+x\d+)/)?.[1];
+    assert.equal(restored, previous, 'The AVD size override was not restored');
+  }
+  writeFileSync(evidence + '/geometry.json', JSON.stringify(steps, null, 2) + '\n');
+  console.log('Window width: ' + steps.map(step => step.widthDp + ' dp ' + step.widthClass).join(', '));
+}
+
+if (adaptive) {
+  adaptiveRoundTrip();
+  process.exit(0);
+}
 const sourceFixture = scene('source');
 const passthroughFixture = scene('passthrough');
 const glassFixture = scene('glass');
