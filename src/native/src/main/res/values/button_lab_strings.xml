@@ -6,6 +6,7 @@
     <string name="next_track">Next track</string>
     <string name="track_options">Track options</string>
     <string name="add_to_queue">Add to queue</string>
+    <string name="add_to_listening_queue">Add to the listening queue</string>
     <string name="track_northbound">Northbound</string>
     <string name="track_night_bus">Night Bus</string>
     <string name="track_field_notes">Field Notes · Quiet mix</string>

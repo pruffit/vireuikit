@@ -11,7 +11,6 @@ const icon = iconButtonSize(defaultSize(input));
 const iconResponse = pressResponse('iconButton');
 const menu = menuSize(defaultSize(input));
 const target = Math.max(minTarget(input), 48);
-const menuWidth = 220;
 const menuRow = Math.max(menu.row, target);
 const menuHeight = menuRow * 2 + menu.padding * 2;
 
@@ -29,12 +28,11 @@ export const metrics = {
   ICON_DEFOCUS: iconResponse.defocus,
   ICON_HELD_OPACITY: 1 - ICON_PRESS_INK_LOSS,
   ICON_DISABLED_OPACITY: ICON_DISABLED_INK_OPACITY,
-  MENU_WIDTH_DP: menuWidth,
-  MENU_HEIGHT_DP: menuHeight,
   MENU_ROW_DP: menuRow,
   MENU_PADDING_DP: menu.padding,
   MENU_RADIUS_DP: menu.radius,
   MENU_LABEL_PAD_DP: menu.labelPad,
+  MENU_TRAILING_DP: menu.row,
 };
 
 // The light Android lab theme supplies dark foreground ink.
@@ -62,6 +60,27 @@ function projectedChannel(normal: ReturnType<typeof toLensProps>, doubleDensity:
   return { uniforms, pixelUniforms, backdropMode: debugIndex('backdrop') };
 }
 
+function widthProfile(channelFor: (width: number, density: number) => ReturnType<typeof toLensProps>,
+                      start: number, count: number) {
+  const profile = projectedChannel(channelFor(start, 1), channelFor(start, 2),
+    ['u_halfSize', 'u_corner', ...geometryUniforms]);
+
+  // The scene interpolates the adapter at the current measured width in dp.
+  const values = Array.from({ length: count }, (_, offset) => {
+    const props = channelFor(start + offset, 1);
+    return geometryUniforms.map(name => {
+      const index = props.uniformNames.indexOf(name);
+      if (props.uniformSizes[index] !== 1) throw new Error('Expected scalar width uniform: ' + name);
+      const valueIndex = props.uniformSizes.slice(0, index).reduce((sum, size) => sum + size, 0);
+      return props.uniformValues[valueIndex];
+    });
+  });
+  return {
+    ...profile,
+    widths: { start, channels: geometryUniforms, values },
+  };
+}
+
 function lensFor(kind: 'button' | 'iconButton', pressed: 0 | 1) {
   const isIcon = kind === 'iconButton';
   const optics = resolveOptics(atomMaterial(material, kind, { ...ATOM_AT_REST, pressed }));
@@ -70,28 +89,12 @@ function lensFor(kind: 'button' | 'iconButton', pressed: 0 | 1) {
   const channelFor = (width: number, density: number) => toLensProps(optics, {
     width, height, cornerRadius: height / 2,
   }, density);
-  const profile = projectedChannel(channelFor(height, 1), channelFor(height, 2),
-    ['u_halfSize', 'u_corner', ...geometryUniforms]);
-
-  // The scene interpolates the adapter at the current measured width in dp.
-  const values = Array.from({ length: isIcon ? 1 : 1025 - height }, (_, offset) => {
-    const props = channelFor(height + offset, 1);
-    return geometryUniforms.map(name => {
-      const index = props.uniformNames.indexOf(name);
-      if (props.uniformSizes[index] !== 1) throw new Error('Expected scalar button uniform: ' + name);
-      const valueIndex = props.uniformSizes.slice(0, index).reduce((sum, size) => sum + size, 0);
-      return props.uniformValues[valueIndex];
-    });
-  });
-  return {
-    ...profile,
-    widths: { start: height, channels: geometryUniforms, values },
-  };
+  return widthProfile(channelFor, height, isIcon ? 1 : 1025 - height);
 }
 
 export const buttonLens = { rest: lensFor('button', 0), held: lensFor('button', 1) };
 export const iconLens = { rest: lensFor('iconButton', 0), held: lensFor('iconButton', 1) };
 const menuOptics = resolveOptics(menuMaterial(material, 0));
-const menuGeometry = { width: menuWidth, height: menuHeight, cornerRadius: menu.radius };
-export const menuLens = projectedChannel(toLensProps(menuOptics, menuGeometry, 1),
-  toLensProps(menuOptics, menuGeometry, 2));
+export const menuLens = widthProfile((width, density) => toLensProps(menuOptics, {
+  width, height: menuHeight, cornerRadius: menu.radius,
+}, density), 1, 1024);

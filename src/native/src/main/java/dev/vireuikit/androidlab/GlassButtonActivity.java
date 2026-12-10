@@ -34,6 +34,7 @@ public final class GlassButtonActivity extends Activity {
         boolean reverseStripes = getIntent().getBooleanExtra("reverseStripes", false);
         boolean trackBackdrop = getIntent().getBooleanExtra("trackBackdrop", false);
         boolean trackMenu = trackBackdrop && getIntent().getBooleanExtra("trackMenu", false);
+        boolean edgeMenu = trackMenu && getIntent().getBooleanExtra("edgeMenu", false);
         boolean iconButton = trackBackdrop && !trackMenu && getIntent().getBooleanExtra("iconButton", false);
         boolean rawBackdrop = trackBackdrop && getIntent().getBooleanExtra("rawBackdrop", false);
         FrameLayout root = new FrameLayout(this);
@@ -52,7 +53,12 @@ public final class GlassButtonActivity extends Activity {
         int label = getIntent().getBooleanExtra("shortLabel", false)
             ? R.string.play_action : R.string.continue_action;
         if (!iconButton) action.setText(trackMenu ? R.string.track_options : trackBackdrop ? R.string.next_track : label);
-        scene.addView(action, wrap(Gravity.CENTER));
+        FrameLayout.LayoutParams actionBounds = wrap(edgeMenu ? Gravity.BOTTOM | Gravity.END : Gravity.CENTER);
+        if (edgeMenu) {
+            actionBounds.setMarginEnd(Math.round(12 * density));
+            actionBounds.bottomMargin = Math.round(88 * density);
+        }
+        scene.addView(action, actionBounds);
 
         TextView count = new TextView(this);
         count.setBackgroundColor(PAPER);
@@ -78,7 +84,7 @@ public final class GlassButtonActivity extends Activity {
         LensState held = new LensState(this, lens, "held", density, backdropOnly);
         bindLens(root, action, glass, rest, held, density);
         if (trackMenu) {
-            menu = new TrackMenu(this, root, scene, action, glass, rawBackdrop, backdropOnly, advance);
+            menu = new TrackMenu(this, root, scene, action, glass, rawBackdrop, backdropOnly, edgeMenu, advance);
             action.setOnClickListener(view -> menu.open());
         } else {
             action.setOnClickListener(view -> advance.run());

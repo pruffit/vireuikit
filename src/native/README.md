@@ -133,9 +133,10 @@ and closes the menu. **Add to queue** is disabled in this fixture. Tap outside,
 press Android Back, or press Escape to cancel. With Glass off the menu uses
 an opaque surface.
 
-The settled panel is centered in this reference scene. It uses the kit's menu
-padding and radius, the Android touch target floor for its rows, and the shared
-menu glass material. One lens is reused between the trigger and the open panel.
+The settled panel fits the measured row labels and anchors to the trigger's
+resting body using the kit's viewport placement rules. It uses the kit's menu
+padding and radius, 48 dp Android targets, and the shared menu glass material.
+One lens is reused between the trigger and the open panel.
 The menu rows retain standard Android action semantics above the captured row.
 The open menu keeps background controls and content out of keyboard focus and
 the accessibility tree. Keyboard opening focuses the first enabled row, and
@@ -143,9 +144,13 @@ Escape returns keyboard focus to the trigger.
 
 The check saves source, backdrop-only and active-glass frames and accessibility
 trees in `build/track-menu-check/`. It verifies selection and dismissal and
-compares the settled panel on both tracks.
+compares the settled panel on both tracks. It also checks the menu against the
+kit placement function in the center and at a lower-right anchor with a longer
+label. Append `--ez edgeMenu true` to the launch command to see the second case.
+This lab covers viewports with room for both full-height rows and the panel
+insets. Scrolling in a shorter viewport remains outside this slice.
 
-Menu growth and adaptive placement, full keyboard navigation, continuous spring
+Menu growth, full keyboard navigation, continuous spring
 and material transitions, finger pull, text-button defocus, other tiers and
 accessibility modes, web render parity, and release frame measurements remain in
 [#24](https://github.com/pruffit/vireuikit/issues/24).

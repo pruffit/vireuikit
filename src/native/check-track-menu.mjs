@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { PNG } from 'pngjs';
 
 const app = 'dev.vireuikit.androidlab';
@@ -9,6 +11,14 @@ const dumpPath = '/data/local/tmp/vireuikit-track-menu.xml';
 const adb = (...args) => execFileSync('adb', args, { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
 const shell = (...args) => adb('shell', ...args).toString();
 mkdirSync(evidence, { recursive: true });
+
+const reference = await build({
+  stdin: { contents: "export { menuPlacement } from '../kit/menu.ts';", resolveDir: process.cwd() },
+  alias: { vireglass: fileURLToPath(import.meta.resolve('vireglass')) },
+  bundle: true, format: 'esm', platform: 'node', write: false,
+});
+const { menuPlacement } = await import('data:text/javascript;base64,' +
+  Buffer.from(reference.outputFiles[0].contents).toString('base64'));
 
 function readUi(name) {
   shell('uiautomator', 'dump', '--compressed', dumpPath);
@@ -53,12 +63,13 @@ function assertClosed(ui, count, title) {
   node(ui, 'Activations: ' + count);
 }
 
-function menuItems(opened) {
+function menuItems(opened, edge = false) {
+  const disabledLabel = edge ? 'Add to the listening queue' : 'Add to queue';
   for (const label of ['Track options', 'Glass', 'Northbound', 'Night Bus']) {
     assert(!named(opened, label), 'Background announced while the menu is open: ' + label);
   }
   const actionable = opened.filter(node => node.clickable === 'true' || node.focusable === 'true');
-  assert(actionable.every(node => ['Next track', 'Add to queue'].includes(node.text)),
+  assert(actionable.every(node => ['Next track', disabledLabel].includes(node.text)),
     'Only the native menu rows may be actionable or focusable');
   const next = node(opened, 'Next track');
   assert.equal(next.class, 'android.widget.Button');
@@ -66,16 +77,18 @@ function menuItems(opened) {
   assert.equal(next.clickable, 'true');
   const [left, top, right, bottom] = bounds(next);
   assert(right - left >= 48 && bottom - top >= 48, 'Expected a 48 dp menu item target');
-  const disabled = node(opened, 'Add to queue');
+  const disabled = node(opened, disabledLabel);
   assert.equal(disabled.class, 'android.widget.Button');
   assert.equal(disabled.enabled, 'false');
   assert.equal(disabled.focusable, 'false');
-  return { next, disabled };
+  const row = opened.find(node => node.class === 'android.widget.LinearLayout');
+  assert(row, 'Expected the native menu panel');
+  return { next, disabled, panel: bounds(row) };
 }
 
-function open(ui, name) {
+function open(ui, name, edge = false) {
   tap(node(ui, 'Track options'));
-  return menuItems(readUi(name));
+  return menuItems(readUi(name), edge);
 }
 
 function keyboardRoundTrip(closed) {
@@ -97,20 +110,43 @@ function keyboardRoundTrip(closed) {
   assert.equal(node(dismissed, 'Track options').focused, 'true', 'Escape must restore trigger focus');
 }
 
-function scene(mode) {
+function launch(mode, edge = false) {
   const result = shell('am', 'start', '-S', '-W', '-n', app + '/.GlassButtonActivity',
     '--ez', 'trackBackdrop', 'true', '--ez', 'trackMenu', 'true',
+    '--ez', 'edgeMenu', String(edge),
     '--ez', 'rawBackdrop', String(mode === 'source'), '--ez', 'backdropOnly', String(mode === 'passthrough'));
   assert.match(result, /^Status: ok\s*$/m);
   let closed = readUi();
   if (mode === 'glass') {
     assert.equal(node(closed, 'Glass').checked, 'false');
     tap(node(closed, 'Glass'));
-    closed = readUi('glass-closed');
+    closed = readUi(edge ? 'edge-closed' : 'glass-closed');
   }
   assert.equal(node(closed, 'Glass').checked, String(mode !== 'source'));
   assertClosed(closed, 0, 'Northbound');
+  return closed;
+}
+
+function measuredPlacement(opened) {
+  const pid = shell('pidof', app).trim();
+  const log = adb('logcat', '-d', '--pid', pid, '-s', 'TrackMenuGeometry').toString();
+  const match = [...log.matchAll(/viewport=(\d+),(\d+) trigger=(-?\d+),(-?\d+),(\d+),(\d+) natural=(\d+),(\d+) panel=(-?\d+),(-?\d+),(\d+),(\d+)/g)].at(-1);
+  assert(match, 'Missing measured menu geometry');
+  const [vw, vh, tx, ty, tw, th, mw, mh, x, y, width, height] = match.slice(1).map(Number);
+  const trigger = { x: tx, y: ty, width: tw, height: th };
+  const intrinsic = { width: mw, height: mh };
+  const viewport = { width: vw, height: vh };
+  const panel = { x, y, width, height };
+  const expected = menuPlacement(trigger, intrinsic, viewport);
+  assert.deepEqual(panel, expected.rect, 'Android placement drifted from the shared model');
+  assert.deepEqual(opened.panel, [x, y, x + width, y + height], 'Actual panel did not use computed bounds');
+  return { viewport, trigger, intrinsic, panel, corner: expected.corner };
+}
+
+function scene(mode) {
+  let closed = launch(mode);
   const first = open(closed, mode + '-0');
+  const geometry = measuredPlacement(first);
   const a = capture(mode + '-0');
   tap(first.next);
   closed = readUi(mode + '-selected');
@@ -132,7 +168,7 @@ function scene(mode) {
     keyboardRoundTrip(closed);
     capture('glass-dismissed');
   }
-  return [a, b];
+  return { frames: [a, b], geometry };
 }
 
 function pixelDelta(first, second, i) {
@@ -140,14 +176,31 @@ function pixelDelta(first, second, i) {
     Math.abs(first.data[i + 1] - second.data[i + 1]), Math.abs(first.data[i + 2] - second.data[i + 2]));
 }
 
-const source = scene('source');
-const passthrough = scene('passthrough');
-const glass = scene('glass');
+const sourceFixture = scene('source');
+const passthroughFixture = scene('passthrough');
+const glassFixture = scene('glass');
+const { frames: source, geometry } = sourceFixture;
+const { frames: passthrough } = passthroughFixture;
+const { frames: glass } = glassFixture;
+assert.deepEqual(passthroughFixture.geometry, geometry);
+assert.deepEqual(glassFixture.geometry, geometry);
+const edgeOpened = open(launch('glass', true), 'edge-open', true);
+const edge = measuredPlacement(edgeOpened);
+capture('edge-open');
+assert(edge.intrinsic.width > geometry.intrinsic.width + 30, 'Longer label did not widen the menu');
+assert.deepEqual(geometry.corner, { x: -1, y: -1 });
+assert.deepEqual(edge.corner, { x: 1, y: 1 });
+assert.equal(edge.panel.x + edge.panel.width, edge.trigger.x + edge.trigger.width);
+assert.equal(edge.panel.y + edge.panel.height, edge.trigger.y + edge.trigger.height);
+shell('input', 'keyevent', 'KEYCODE_BACK');
+assertClosed(readUi('edge-dismissed'), 0, 'Northbound');
+writeFileSync(evidence + '/geometry.json', JSON.stringify({ normal: geometry, edge }, null, 2) + '\n');
 let opticalNeighbors = 0;
 let changedOutside = 0;
 let processedSamples = 0;
-for (let y = 388; y <= 413; y++) {
-  for (let x = 170; x <= 264; x++) {
+// Sample the artwork and track beside the labels, including the upper rounded edge.
+for (let y = 388; y <= 418; y++) {
+  for (let x = geometry.panel.x + 8; x < geometry.panel.x + geometry.panel.width - 14; x++) {
     const i = (y * 440 + x) * 4;
     for (const state of [0, 1]) {
       assert(pixelDelta(source[state], passthrough[state], i) <= 2, 'The menu missed the displayed track pixels');
@@ -169,5 +222,7 @@ for (let y = 388; y <= 413; y++) {
   }
 }
 assert(opticalNeighbors >= 12 && processedSamples >= 60 && changedOutside >= 100,
-  'Expected backdrop-dependent processing inside and the native track update outside');
-console.log('Track menu: ' + JSON.stringify({ opticalNeighbors, processedSamples, changedOutside }));
+  'Expected backdrop-dependent processing inside and the native track update outside (' +
+  [opticalNeighbors, processedSamples, changedOutside].join('/') + ')');
+console.log('Track menu: ' + JSON.stringify({ opticalNeighbors, processedSamples, changedOutside,
+  panel: geometry.panel, edge: edge.panel }));
