@@ -121,6 +121,31 @@ glyph edge softening, material changes and the response to the changing row
 under the lens. The body is drawn by the published AGSL material. The separate
 web body veil is outside this native check.
 
-Continuous spring and material transitions, finger pull, text-button defocus,
-other icon tiers and accessibility modes, adaptive input tiers, menu, web render
-parity and release frame measurements remain in [#24](https://github.com/pruffit/vireuikit/issues/24).
+## Track options menu
+
+```sh
+adb shell am start -n dev.vireuikit.androidlab/.GlassButtonActivity --ez trackBackdrop true --ez trackMenu true
+npm run check:track-menu
+```
+
+Tap **Glass**, then **Track options**. **Next track** changes the playing row
+and closes the menu. **Add to queue** is disabled in this fixture. Tap outside,
+press Android Back, or press Escape to cancel. With Glass off the menu uses
+an opaque surface.
+
+The settled panel is centered in this reference scene. It uses the kit's menu
+padding and radius, the Android touch target floor for its rows, and the shared
+menu glass material. One lens is reused between the trigger and the open panel.
+The menu rows retain standard Android action semantics above the captured row.
+The open menu keeps background controls and content out of keyboard focus and
+the accessibility tree. Keyboard opening focuses the first enabled row, and
+Escape returns keyboard focus to the trigger.
+
+The check saves source, backdrop-only and active-glass frames and accessibility
+trees in `build/track-menu-check/`. It verifies selection and dismissal and
+compares the settled panel on both tracks.
+
+Menu growth and adaptive placement, full keyboard navigation, continuous spring
+and material transitions, finger pull, text-button defocus, other tiers and
+accessibility modes, web render parity, and release frame measurements remain in
+[#24](https://github.com/pruffit/vireuikit/issues/24).

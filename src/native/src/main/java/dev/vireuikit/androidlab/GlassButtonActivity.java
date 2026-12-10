@@ -8,6 +8,7 @@ import android.graphics.Rect;
 import android.graphics.RuntimeShader;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
@@ -24,6 +25,7 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 public final class GlassButtonActivity extends Activity {
     private static final int PAPER = 0xffeeeeee;
     private int activations;
+    private TrackMenu menu;
 
     @Override
     public void onCreate(Bundle state) {
@@ -31,47 +33,56 @@ public final class GlassButtonActivity extends Activity {
         float density = getResources().getDisplayMetrics().density;
         boolean reverseStripes = getIntent().getBooleanExtra("reverseStripes", false);
         boolean trackBackdrop = getIntent().getBooleanExtra("trackBackdrop", false);
-        boolean iconButton = trackBackdrop && getIntent().getBooleanExtra("iconButton", false);
+        boolean trackMenu = trackBackdrop && getIntent().getBooleanExtra("trackMenu", false);
+        boolean iconButton = trackBackdrop && !trackMenu && getIntent().getBooleanExtra("iconButton", false);
         boolean rawBackdrop = trackBackdrop && getIntent().getBooleanExtra("rawBackdrop", false);
         FrameLayout root = new FrameLayout(this);
+        FrameLayout scene = trackMenu ? new FrameLayout(this) : root;
+        if (scene != root) root.addView(scene, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         TrackBackdrop tracks = trackBackdrop ? new TrackBackdrop(this) : null;
         View source = tracks != null ? tracks : new StripeView(this, reverseStripes);
-        root.addView(source, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        scene.addView(source, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         View glass = tracks != null ? tracks.replayView() : new StripeView(this, reverseStripes);
         glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        root.addView(glass, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+        scene.addView(glass, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
         VireButton action = iconButton
             ? new VireIconButton(this, getDrawable(R.drawable.ic_next_track), getText(R.string.next_track))
             : new VireButton(this);
         int label = getIntent().getBooleanExtra("shortLabel", false)
             ? R.string.play_action : R.string.continue_action;
-        if (!iconButton) action.setText(trackBackdrop ? R.string.next_track : label);
-        root.addView(action, wrap(Gravity.CENTER));
+        if (!iconButton) action.setText(trackMenu ? R.string.track_options : trackBackdrop ? R.string.next_track : label);
+        scene.addView(action, wrap(Gravity.CENTER));
 
         TextView count = new TextView(this);
         count.setBackgroundColor(PAPER);
         count.setText(getString(R.string.activation_count, activations));
-        action.setOnClickListener(view -> {
+        Runnable advance = () -> {
             if (tracks != null) tracks.advance();
             count.setText(getString(R.string.activation_count, ++activations));
-        });
+        };
         FrameLayout.LayoutParams counter = wrap(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         counter.bottomMargin = Math.round(64 * density);
-        root.addView(count, counter);
+        scene.addView(count, counter);
 
         CheckBox toggle = new CheckBox(this);
         toggle.setText(R.string.glass_toggle);
         toggle.setBackgroundColor(PAPER);
         FrameLayout.LayoutParams control = wrap(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         control.topMargin = Math.round(48 * density);
-        root.addView(toggle, control);
+        scene.addView(toggle, control);
 
         boolean backdropOnly = getIntent().getBooleanExtra("backdropOnly", false);
         JSONObject lens = LensShader.readConfig(this, iconButton ? "icon-lens.json" : "button-lens.json");
         LensState rest = new LensState(this, lens, "rest", density, backdropOnly);
         LensState held = new LensState(this, lens, "held", density, backdropOnly);
         bindLens(root, action, glass, rest, held, density);
+        if (trackMenu) {
+            menu = new TrackMenu(this, root, scene, action, glass, rawBackdrop, backdropOnly, advance);
+            action.setOnClickListener(view -> menu.open());
+        } else {
+            action.setOnClickListener(view -> advance.run());
+        }
         boolean enabled = backdropOnly || getIntent().getBooleanExtra("glass", false);
         toggle.setChecked(enabled);
         showGlass(action, glass, tracks, enabled, rawBackdrop);
@@ -96,7 +107,10 @@ public final class GlassButtonActivity extends Activity {
         Rect previous = new Rect();
         int[] previousScene = new int[3];
         root.getViewTreeObserver().addOnPreDrawListener(() -> {
-            if (glass.getVisibility() != View.VISIBLE) return true;
+            if (glass.getVisibility() != View.VISIBLE || action.getVisibility() != View.VISIBLE) {
+                previous.setEmpty();
+                return true;
+            }
             action.copyBodyBounds(bounds);
             bounds.offset(action.getLeft(), action.getTop());
             int width = glass.getWidth();
@@ -125,11 +139,27 @@ public final class GlassButtonActivity extends Activity {
         });
     }
 
-    private static void showGlass(VireButton action, View glass, TrackBackdrop tracks,
+    private void showGlass(VireButton action, View glass, TrackBackdrop tracks,
                                   boolean enabled, boolean rawBackdrop) {
         action.setPlainBodyVisible(!enabled && !rawBackdrop);
         if (tracks != null) tracks.setCaptureEnabled(enabled);
+        if (menu != null) menu.setGlass(enabled);
         glass.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && menu != null && menu.isOpen()) {
+            if (event.getAction() == KeyEvent.ACTION_UP) menu.close();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (menu != null) menu.close();
+        super.onDestroy();
     }
 
     private static FrameLayout.LayoutParams wrap(int gravity) {

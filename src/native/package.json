@@ -7,7 +7,8 @@
     "check:button": "node check-button.mjs",
     "check:button-glass": "node check-button-glass.mjs",
     "check:track-glass": "node check-track-glass.mjs",
-    "check:icon-glass": "node check-track-glass.mjs --icon"
+    "check:icon-glass": "node check-track-glass.mjs --icon",
+    "check:track-menu": "node check-track-menu.mjs"
   },
   "dependencies": {
     "vireglass": "3.7.0"
