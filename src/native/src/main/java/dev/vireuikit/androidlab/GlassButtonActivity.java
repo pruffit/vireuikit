@@ -8,6 +8,7 @@ import android.graphics.Rect;
 import android.graphics.RuntimeShader;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -97,6 +98,53 @@ public final class GlassButtonActivity extends Activity {
         showGlass(action, glass, tracks, enabled, rawBackdrop);
         toggle.setOnCheckedChangeListener((view, checked) -> showGlass(action, glass, tracks, checked, rawBackdrop));
         setContentView(root);
+        if (menu != null && getIntent().getBooleanExtra("measureMenu", false)) {
+            root.postDelayed(() -> {
+                if (!hasWindowFocus() || isFinishing()) return;
+                menu.open();
+                new MenuFrameRun(Objects.requireNonNull(tracks), enabled).start();
+            }, 500);
+        }
+    }
+
+    private final class MenuFrameRun implements Choreographer.VsyncCallback {
+        private static final int WARMUP = 24;
+        private static final int SAMPLES = 80;
+        private final TrackBackdrop tracks;
+        private final boolean glass;
+        private final long[] vsyncIds = new long[SAMPLES];
+        private final long[] frameTimes = new long[SAMPLES];
+        private int ticks;
+        private int updates;
+
+        MenuFrameRun(TrackBackdrop tracks, boolean glass) {
+            this.tracks = tracks;
+            this.glass = glass;
+        }
+
+        void start() {
+            Choreographer.getInstance().postVsyncCallback(this);
+        }
+
+        @Override
+        public void onVsync(Choreographer.FrameData frame) {
+            if (!hasWindowFocus() || !menu.isOpen() || isFinishing()) return;
+            if (++ticks % 4 == 0) {
+                if (updates >= WARMUP) {
+                    int sample = updates - WARMUP;
+                    vsyncIds[sample] = frame.getPreferredFrameTimeline().getVsyncId();
+                    frameTimes[sample] = frame.getFrameTimeNanos();
+                }
+                tracks.advance();
+                if (++updates == WARMUP + SAMPLES) {
+                    tracks.postDelayed(() -> Log.i("MenuFrameRun", "glass=" + glass + " warmup=" + WARMUP +
+                        " ids=" + java.util.Arrays.toString(vsyncIds) +
+                        " times=" + java.util.Arrays.toString(frameTimes)), 200);
+                    return;
+                }
+            }
+            start();
+        }
     }
 
     private void showWindowClass(FrameLayout root, FrameLayout scene) {

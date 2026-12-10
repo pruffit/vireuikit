@@ -178,3 +178,32 @@ after dismissal. Frames, XML, and the original size override are saved under
 it exits normally or fails an assertion. After an interrupted process, use
 the saved `original-size.json` with `adb shell wm size <previous>` (or
 `adb shell wm size reset` when the saved override is null).
+
+### Release menu frame timing
+
+Use the 440 × 800, 160 dpi reference AVD. Build `assembleRelease` and locally
+sign `VireUIKitAndroidLab-release-unsigned.apk` with the lab's existing Android
+SDK debug certificate. This allows an in-place update of the lab package
+while retaining the release build's non-debuggable manifest.
+
+```powershell
+.\gradlew.bat assembleRelease
+$apk = 'build/outputs/apk/release/VireUIKitAndroidLab-release-local.apk'
+& "$env:ANDROID_HOME/build-tools/36.0.0/apksigner.bat" sign --ks "$env:USERPROFILE/.android/debug.keystore" --ks-key-alias androiddebugkey --out $apk build/outputs/apk/release/VireUIKitAndroidLab-release-unsigned.apk
+adb install -r $apk
+node measure-menu-frames.mjs
+```
+
+The script opens the existing track menu and changes the native track content
+on every fourth Choreographer callback. Each trial discards 24 warm-up updates
+and requests 80 timed updates. The trial order is OFF/ON, ON/OFF, OFF/ON, ON/OFF.
+The installed app must be in the foreground without system dialogs. The driver
+saves its run markers, per-trial `gfxinfo framestats`, geometry, exclusions,
+and two track screenshots per mode in `build/menu-release-frames/`.
+
+The comparison uses per-trial p50/p95 of Android HWUI
+`FrameCompleted - IntendedVsync` joined by `FrameTimelineVsyncId`, plus the
+count with `FrameCompleted > FrameDeadline`. The latter is a HWUI deadline
+comparison. Physical display presentation and isolated GPU shader duration
+require different measurements. This test compares the full menu with and
+without glass, including backdrop recording and replay.
