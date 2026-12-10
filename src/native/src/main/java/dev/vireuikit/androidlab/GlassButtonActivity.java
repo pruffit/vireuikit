@@ -102,7 +102,8 @@ public final class GlassButtonActivity extends Activity {
             root.postDelayed(() -> {
                 if (!hasWindowFocus() || isFinishing()) return;
                 menu.open();
-                new MenuFrameRun(Objects.requireNonNull(tracks), enabled).start();
+                boolean everyVsync = getIntent().getBooleanExtra("measureEveryVsync", false);
+                new MenuFrameRun(Objects.requireNonNull(tracks), enabled, everyVsync).start();
             }, 500);
         }
     }
@@ -112,14 +113,17 @@ public final class GlassButtonActivity extends Activity {
         private static final int SAMPLES = 80;
         private final TrackBackdrop tracks;
         private final boolean glass;
+        private final int stride;
         private final long[] vsyncIds = new long[SAMPLES];
         private final long[] frameTimes = new long[SAMPLES];
+        private final long[] callbackTimes = new long[SAMPLES];
         private int ticks;
         private int updates;
 
-        MenuFrameRun(TrackBackdrop tracks, boolean glass) {
+        MenuFrameRun(TrackBackdrop tracks, boolean glass, boolean everyVsync) {
             this.tracks = tracks;
             this.glass = glass;
+            stride = everyVsync ? 1 : 4;
         }
 
         void start() {
@@ -129,17 +133,21 @@ public final class GlassButtonActivity extends Activity {
         @Override
         public void onVsync(Choreographer.FrameData frame) {
             if (!hasWindowFocus() || !menu.isOpen() || isFinishing()) return;
-            if (++ticks % 4 == 0) {
+            if (++ticks % stride == 0) {
                 if (updates >= WARMUP) {
                     int sample = updates - WARMUP;
                     vsyncIds[sample] = frame.getPreferredFrameTimeline().getVsyncId();
                     frameTimes[sample] = frame.getFrameTimeNanos();
+                    callbackTimes[sample] = System.nanoTime();
                 }
                 tracks.advance();
                 if (++updates == WARMUP + SAMPLES) {
-                    tracks.postDelayed(() -> Log.i("MenuFrameRun", "glass=" + glass + " warmup=" + WARMUP +
-                        " ids=" + java.util.Arrays.toString(vsyncIds) +
-                        " times=" + java.util.Arrays.toString(frameTimes)), 200);
+                    tracks.postDelayed(() -> {
+                        Log.i("MenuFrameRun", "glass=" + glass + " warmup=" + WARMUP + " stride=" + stride +
+                            " ids=" + java.util.Arrays.toString(vsyncIds) +
+                            " times=" + java.util.Arrays.toString(frameTimes));
+                        Log.i("MenuFrameRun", "callbacks=" + java.util.Arrays.toString(callbackTimes));
+                    }, 200);
                     return;
                 }
             }

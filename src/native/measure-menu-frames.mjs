@@ -5,7 +5,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { PNG } from 'pngjs';
 
 const app = 'dev.vireuikit.androidlab';
-const out = 'build/menu-release-frames';
+const everyVsync = process.argv.includes('--every-vsync');
+const stride = everyVsync ? 1 : 4;
+const refreshHz = 60;
+const out = everyVsync ? 'build/menu-release-every-vsync' : 'build/menu-release-frames';
 const adb = (...args) => execFileSync('adb', args, { timeout: 20_000, maxBuffer: 8 * 1024 * 1024 });
 const shell = (...args) => adb('shell', ...args).toString();
 const write = (filename, contents) => writeFileSync(out + '/' + filename, contents);
@@ -21,11 +24,13 @@ assert.match(packageDump, /^\s*flags=\[ *HAS_CODE\b/m, 'Install the locally sign
 assert.doesNotMatch(packageDump, /\bDEBUGGABLE\b/, 'Install the locally signed release APK');
 const size = shell('wm', 'size');
 const density = shell('wm', 'density');
+const compositor = shell('dumpsys', 'SurfaceFlinger');
 assert.match(size, /Override size: 440x800\b/);
 assert.match(density, /Override density: 160\b/);
+assert.match(compositor, /activeMode=\{[^\n]*vsyncRate=60\.00 Hz\b/);
 rmSync(out + '/summary.json', { force: true });
 write('environment.txt', size + density + shell('getprop', 'ro.build.fingerprint') +
-  shell('dumpsys', 'SurfaceFlinger') + '\n' + packageDump);
+  compositor + '\n' + packageDump);
 
 function frameRows(raw) {
   return raw.split('---PROFILEDATA---').flatMap(section => {
@@ -41,68 +46,114 @@ function frameRows(raw) {
 function matchFrames(raw, ids, times) {
   const rows = frameRows(raw);
   const valid = [];
-  const exclusions = { missing: [], invalid: [], duplicates: [], extraInWindow: [] };
+  const exclusions = { missing: [], invalid: [], flagged: [], duplicates: [], repeatedCallbackIds: [], ambiguous: [],
+    extraInWindow: [] };
+  const callbackCounts = new Map();
+  for (const id of ids) callbackCounts.set(id, (callbackCounts.get(id) ?? 0) + 1);
   for (const [i, id] of ids.entries()) {
+    if (callbackCounts.get(id) !== 1) {
+      exclusions.repeatedCallbackIds.push(id);
+      continue;
+    }
     const matches = rows.filter(row => row.FrameTimelineVsyncId === id);
     if (matches.length === 0) exclusions.missing.push(id);
     else if (matches.length !== 1) exclusions.duplicates.push(id);
     else {
-      const { Flags, IntendedVsync, FrameCompleted, FrameDeadline } = matches[0];
-      if (Flags !== 0 || !Number.isSafeInteger(FrameCompleted) || !Number.isSafeInteger(FrameDeadline) ||
-          FrameCompleted < IntendedVsync || FrameDeadline < IntendedVsync ||
-          Math.abs(IntendedVsync - times[i]) >= 2e6) {
+      const { Flags, IntendedVsync, Vsync, FrameCompleted, FrameDeadline, DisplayPresentTime } = matches[0];
+      if (Flags !== 0) {
+        exclusions.flagged.push({ id, flags: Flags });
+      } else if (everyVsync ? Vsync !== times[i] : Math.abs(IntendedVsync - times[i]) >= 2e6) {
+        exclusions.ambiguous.push({ id, callbackVsync: times[i], intendedVsync: IntendedVsync, adjustedVsync: Vsync });
+      } else if (!Number.isSafeInteger(IntendedVsync) || !Number.isSafeInteger(FrameCompleted) ||
+          !Number.isSafeInteger(FrameDeadline) ||
+          FrameCompleted < IntendedVsync || FrameDeadline < IntendedVsync) {
         exclusions.invalid.push(id);
       } else {
-        valid.push({ id, totalMs: ms(FrameCompleted - IntendedVsync), late: FrameCompleted > FrameDeadline });
+        const presentTimeNs = Number.isSafeInteger(DisplayPresentTime) && DisplayPresentTime >= IntendedVsync
+          ? DisplayPresentTime : null;
+        valid.push({ id, totalMs: ms(FrameCompleted - IntendedVsync), late: FrameCompleted > FrameDeadline,
+          presentTimeNs, intendedMinusCallbackNs: IntendedVsync - times[i], adjustedMinusCallbackNs: Vsync - times[i] });
       }
     }
   }
-  exclusions.extraInWindow = rows.filter(row => row.IntendedVsync >= times[0] &&
-    row.IntendedVsync <= times.at(-1) && !ids.includes(row.FrameTimelineVsyncId))
+  const first = Math.min(...times);
+  const last = Math.max(...times);
+  exclusions.extraInWindow = rows.filter(row => row.IntendedVsync >= first &&
+    row.IntendedVsync <= last && !callbackCounts.has(row.FrameTimelineVsyncId))
     .map(row => row.FrameTimelineVsyncId);
   return { valid, exclusions, rowCount: rows.length };
+}
+
+function measureCadence(times, arrivals) {
+  const targetMs = 1000 / refreshHz * stride;
+  const intervals = times.slice(1).map((time, i) => ms(time - times[i]));
+  const first = Math.min(...times);
+  const slots = new Set(times.map(time => Math.round(ms(time - first) / targetMs)));
+  const estimatedOpportunities = 1 + Math.max(...slots);
+  const arrivalIntervals = arrivals.slice(1).map((time, i) => ms(time - arrivals[i]));
+  return {
+    receivedCallbacks: times.length,
+    estimatedOpportunities,
+    missedOpportunities: estimatedOpportunities - slots.size,
+    repeatedSlots: times.length - slots.size,
+    nonIncreasingIntervals: intervals.filter(interval => interval <= 0).length,
+    p50: round(percentile(intervals, 0.5)),
+    p95: round(percentile(intervals, 0.95)),
+    max: round(Math.max(...intervals)),
+    arrivalP50: round(percentile(arrivalIntervals, 0.5)),
+    arrivalP95: round(percentile(arrivalIntervals, 0.95)),
+    arrivalMax: round(Math.max(...arrivalIntervals)),
+  };
 }
 
 async function trial(index, glass) {
   const name = String(index) + '-' + (glass ? 'on' : 'off');
   const launch = shell('am', 'start', '-S', '-W', '-n', app + '/.GlassButtonActivity',
     '--ez', 'trackBackdrop', 'true', '--ez', 'trackMenu', 'true',
-    '--ez', 'measureMenu', 'true', '--ez', 'glass', String(glass));
+    '--ez', 'measureMenu', 'true', '--ez', 'measureEveryVsync', String(everyVsync),
+    '--ez', 'glass', String(glass));
   write(name + '-launch.txt', launch);
   assert.match(launch, /^Status: ok\s*$/m);
   const pid = shell('pidof', app).trim();
-  await delay(9_000);
+  await delay(everyVsync ? 4_000 : 9_000);
   const raw = shell('dumpsys', 'gfxinfo', app, 'framestats');
   const log = adb('logcat', '-d', '--pid', pid, '-s', 'MenuFrameRun', 'TrackMenuGeometry').toString();
   write(name + '-gfxinfo.txt', raw);
   write(name + '-log.txt', log);
-  const run = log.match(/glass=(true|false) warmup=(\d+) ids=(\[[^\]]+\]) times=(\[[^\]]+\])/);
-  assert(run, 'The track run did not complete: ' + name);
+  const run = log.match(/glass=(true|false) warmup=(\d+) stride=(\d+) ids=(\[[^\]]+\]) times=(\[[^\]]+\])/);
+  const arrival = log.match(/callbacks=(\[[^\]]+\])/);
+  assert(run && arrival, 'The track run did not complete: ' + name);
   assert.equal(run[1], String(glass));
   assert.equal(Number(run[2]), 24);
-  const ids = JSON.parse(run[3]);
-  const times = JSON.parse(run[4]);
-  assert.equal(new Set(ids).size, 80);
+  assert.equal(Number(run[3]), stride);
+  const ids = JSON.parse(run[4]);
+  const times = JSON.parse(run[5]);
+  const arrivals = JSON.parse(arrival[1]);
+  assert.equal(ids.length, 80);
   assert.equal(times.length, ids.length);
-  assert(times.every((time, i) => i === 0 || time > times[i - 1]));
+  assert.equal(arrivals.length, ids.length);
+  assert(ids.every(Number.isSafeInteger) && times.every(Number.isSafeInteger));
+  assert(arrivals.every((time, i) => i === 0 || time >= arrivals[i - 1]));
   const geometry = log.match(/viewport=440,800 trigger=([^\s]+) natural=([^\s]+) panel=([^\s]+)/)?.slice(1);
   assert(geometry, 'Missing measured reference geometry');
   const matched = matchFrames(raw, ids, times);
   const lengths = matched.valid.map(sample => sample.totalMs);
-  const intervals = times.slice(1).map((time, i) => ms(time - times[i]));
   const result = {
     name, glass, geometry, requested: ids.length, ...matched,
-    cadenceMs: { p50: round(percentile(intervals, 0.5)), p95: round(percentile(intervals, 0.95)),
-      max: round(Math.max(...intervals)), above75ms: intervals.filter(value => value > 75).length },
-    p50: lengths.length ? round(percentile(lengths, 0.5)) : null,
-    p95: lengths.length ? round(percentile(lengths, 0.95)) : null,
+    cadence: measureCadence(times, arrivals),
+    noPresentTimestamp: matched.valid.filter(sample => sample.presentTimeNs === null).length,
+    p50: lengths.length ? percentile(lengths, 0.5) : null,
+    p95: lengths.length ? percentile(lengths, 0.95) : null,
     late: matched.valid.filter(sample => sample.late).length,
   };
   json(name + '-samples.json', result);
-  assert(lengths.length >= 76 && matched.valid[0]?.id === ids[0] && matched.valid.at(-1)?.id === ids.at(-1),
-    'Insufficient timed-frame coverage; see raw files for ' + name);
+  if (!everyVsync) {
+    assert(lengths.length >= 76 && matched.valid[0]?.id === ids[0] && matched.valid.at(-1)?.id === ids.at(-1),
+      'Insufficient timed-frame coverage; see raw files for ' + name);
+  }
   if (index <= 2) await captureTracks(name);
-  console.log(name, lengths.length + '/' + ids.length + ' valid', 'p50', result.p50, 'p95', result.p95);
+  console.log(name, lengths.length + '/' + ids.length + ' valid',
+    'p50', result.p50 === null ? null : round(result.p50), 'p95', result.p95 === null ? null : round(result.p95));
   return result;
 }
 
@@ -137,8 +188,11 @@ for (const glass of [false, true, true, false, false, true, true, false]) {
 const pairs = Array.from({ length: 4 }, (_, i) => {
   const [first, second] = trials.slice(i * 2, i * 2 + 2);
   const [off, on] = first.glass ? [second, first] : [first, second];
-  return { order: [first.name, second.name], p50DeltaMs: round(on.p50 - off.p50), p95DeltaMs: round(on.p95 - off.p95),
-    lateDeltaPctPoints: round(100 * (on.late / on.valid.length - off.late / off.valid.length)) };
+  const haveTiming = on.valid.length > 0 && off.valid.length > 0;
+  return { order: [first.name, second.name],
+    p50DeltaMs: haveTiming ? round(on.p50 - off.p50) : null,
+    p95DeltaMs: haveTiming ? round(on.p95 - off.p95) : null,
+    lateDeltaPctPoints: haveTiming ? round(100 * (on.late / on.valid.length - off.late / off.valid.length)) : null };
 });
-json('summary.json', { trials, pairs });
+json('summary.json', { refreshHz, stride, trials, pairs });
 console.log(JSON.stringify(pairs, null, 2));

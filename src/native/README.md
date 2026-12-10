@@ -201,6 +201,15 @@ The installed app must be in the foreground without system dialogs. The driver
 saves its run markers, per-trial `gfxinfo framestats`, geometry, exclusions,
 and two track screenshots per mode in `build/menu-release-frames/`.
 
+Run `node measure-menu-frames.mjs --every-vsync` for sustained track
+changes on every delivered Android vsync callback. This mode saves a
+separate set of raw files in `build/menu-release-every-vsync/`. The logs
+include timeline and callback-arrival timestamps. The summary records
+estimated unserved opportunities between the first and last callback,
+flagged and unmatched HWUI rows, and valid rows with no recorded
+presentation timestamp. A missing row does not establish a display drop.
+Timing percentiles use valid matches and retain the other counts beside them.
+
 The comparison uses per-trial p50/p95 of Android HWUI
 `FrameCompleted - IntendedVsync` joined by `FrameTimelineVsyncId`, plus the
 count with `FrameCompleted > FrameDeadline`. The latter is a HWUI deadline
