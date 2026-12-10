@@ -9,7 +9,8 @@
     "check:track-glass": "node check-track-glass.mjs",
     "check:icon-glass": "node check-track-glass.mjs --icon",
     "check:track-menu": "node check-track-menu.mjs",
-    "check:window-width": "node check-track-menu.mjs --adaptive"
+    "check:window-width": "node check-track-menu.mjs --adaptive",
+    "check:menu-input": "node check-track-menu.mjs --input"
   },
   "dependencies": {
     "vireglass": "3.7.0"

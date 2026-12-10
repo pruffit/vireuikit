@@ -7,7 +7,9 @@ import { PNG } from 'pngjs';
 
 const app = 'dev.vireuikit.androidlab';
 const adaptive = process.argv.includes('--adaptive');
-const evidence = adaptive ? 'build/window-width-check' : 'build/track-menu-check';
+const input = process.argv.includes('--input');
+const evidence = input ? 'build/menu-input-check' :
+  adaptive ? 'build/window-width-check' : 'build/track-menu-check';
 const dumpPath = '/data/local/tmp/vireuikit-track-menu.xml';
 const adb = (...args) => execFileSync('adb', args, { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
 const shell = (...args) => adb('shell', ...args).toString();
@@ -25,7 +27,11 @@ const { menuPlacement, widthClass } = await import('data:text/javascript;base64,
   Buffer.from(reference.outputFiles[0].contents).toString('base64'));
 
 function readUi(name) {
-  shell('uiautomator', 'dump', '--compressed', dumpPath);
+  let success = false;
+  for (let attempt = 0; attempt < 3 && !success; attempt++) {
+    success = shell('uiautomator', 'dump', '--compressed', dumpPath).includes('dumped to:');
+  }
+  assert(success, 'Android did not return a fresh accessibility hierarchy');
   const xml = shell('cat', dumpPath);
   if (name) writeFileSync(evidence + '/' + name + '.xml', xml);
   return [...xml.matchAll(/<node\b([^>]*)>/g)].map(([, attrs]) =>
@@ -49,7 +55,7 @@ function bounds(target) {
 
 function tap(target) {
   const [left, top, right, bottom] = bounds(target);
-  shell('input', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
+  shell('input', 'touchscreen', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
 }
 
 function capture(name, width = 440) {
@@ -98,12 +104,16 @@ function open(ui, name, edge = false) {
   return menuItems(readUi(name), edge);
 }
 
-function keyboardRoundTrip(closed) {
+function focusTrigger(closed) {
   for (let attempt = 0; attempt < 3 && node(closed, 'Track options').focused !== 'true'; attempt++) {
     shell('input', 'keyevent', 'KEYCODE_TAB');
     closed = readUi();
   }
   assert.equal(node(closed, 'Track options').focused, 'true', 'Tab must reach the trigger');
+}
+
+function keyboardRoundTrip(closed) {
+  focusTrigger(closed);
   readUi('glass-keyboard-trigger');
   shell('input', 'keyevent', 'KEYCODE_ENTER');
   const opened = readUi('glass-keyboard-open');
@@ -198,11 +208,7 @@ function adaptiveRoundTrip() {
     tap(open(closed, 'before-advance').next);
     closed = readUi('track-advanced');
     assertClosed(closed, 1, 'Night Bus');
-    for (let attempt = 0; attempt < 3 && node(closed, 'Track options').focused !== 'true'; attempt++) {
-      shell('input', 'keyevent', 'KEYCODE_TAB');
-      closed = readUi();
-    }
-    assert.equal(node(closed, 'Track options').focused, 'true');
+    focusTrigger(closed);
     shell('input', 'keyevent', 'KEYCODE_ENTER');
     const pid = shell('pidof', app).trim();
     for (const [step, width] of [[0, 599], [1, 600], [2, 599]]) {
@@ -235,6 +241,10 @@ function adaptiveRoundTrip() {
 
 if (adaptive) {
   adaptiveRoundTrip();
+  process.exit(0);
+}
+if (input) {
+  inputRoundTrip();
   process.exit(0);
 }
 const sourceFixture = scene('source');
@@ -287,3 +297,46 @@ assert(opticalNeighbors >= 12 && processedSamples >= 60 && changedOutside >= 100
   [opticalNeighbors, processedSamples, changedOutside].join('/') + ')');
 console.log('Track menu: ' + JSON.stringify({ opticalNeighbors, processedSamples, changedOutside,
   panel: geometry.panel, edge: edge.panel }));
+
+function inputRoundTrip() {
+  const key = name => shell('input', 'keyboard', 'keyevent', 'KEYCODE_' + name);
+  const captureOpen = name => {
+    const items = menuItems(readUi(name));
+    capture(name);
+    return items;
+  };
+  const initial = launch('glass');
+  const trigger = bounds(node(initial, 'Track options'));
+  const [left, top, right, bottom] = trigger;
+  assert(right - left >= 48 && bottom - top >= 48, 'Expected a 48 dp trigger target');
+  tap(node(initial, 'Track options'));
+  const touched = captureOpen('touch-open');
+  assert.equal(touched.next.focused, 'false', 'Touch must not give an item keyboard focus');
+  const geometry = measuredPlacement(touched);
+  assert.deepEqual(geometry.viewport, { width: 440, height: 800 });
+  key('TAB');
+  const switched = captureOpen('touch-to-keyboard');
+  assert.equal(switched.next.focused, 'true', 'Tab must focus the first enabled item');
+  assert.deepEqual(measuredPlacement(switched), geometry);
+  key('ENTER');
+  const advanced = readUi('keyboard-selected');
+  assertClosed(advanced, 1, 'Night Bus');
+  assert.deepEqual(bounds(node(advanced, 'Track options')), trigger);
+  focusTrigger(advanced);
+  key('ENTER');
+  const fromKeyboard = captureOpen('keyboard-open');
+  assert.equal(fromKeyboard.next.focused, 'true', 'Keyboard opening must focus the first enabled item');
+  assert.deepEqual(measuredPlacement(fromKeyboard), geometry);
+  tap(fromKeyboard.next);
+  const returned = readUi('touch-selected');
+  assertClosed(returned, 2, 'Northbound');
+  assert.deepEqual(bounds(node(returned, 'Track options')), trigger);
+  tap(node(returned, 'Track options'));
+  const reopened = captureOpen('keyboard-to-touch');
+  assert.equal(reopened.next.focused, 'false', 'Touch reopening must clear keyboard item focus');
+  assert.deepEqual(measuredPlacement(reopened), geometry);
+  key('BACK');
+  assertClosed(readUi('dismissed'), 2, 'Northbound');
+  writeFileSync(evidence + '/geometry.json', JSON.stringify({ ...geometry, triggerHitBounds: trigger }, null, 2) + '\n');
+  console.log('Menu input: touch → keyboard → touch, two activations at fixed width');
+}

@@ -142,6 +142,14 @@ The open menu keeps background controls and content out of keyboard focus and
 the accessibility tree. Keyboard opening focuses the first enabled row, and
 Escape returns keyboard focus to the trigger.
 
+On the reference AVD, `npm run check:menu-input` switches between touchscreen
+and keyboard on this same menu at 440 dp. It checks which item has keyboard
+focus, activation counts and the playing track, and verifies that the anchor
+and 48 dp targets stay fixed through both input paths. PNG and accessibility
+XML are saved in `build/menu-input-check/`. This uses Android's native input
+and focus handling on the touch-first lab. Mouse hover and device capability
+changes are separate checks.
+
 The check saves source, backdrop-only and active-glass frames and accessibility
 trees in `build/track-menu-check/`. It verifies selection and dismissal and
 compares the settled panel on both tracks. It also checks the menu against the
