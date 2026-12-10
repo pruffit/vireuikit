@@ -24,4 +24,32 @@ final class TrackMenuPlacement {
     private static boolean fits(int value, int min, int max) {
         return value >= min && value <= max;
     }
+
+    static Rect placeInRegion(Rect trigger, int naturalWidth, int naturalHeight, Rect region, int margin) {
+        Rect local = new Rect(trigger);
+        local.offset(-region.left, -region.top);
+        Rect panel = place(local, naturalWidth, naturalHeight, region.width(), region.height(), margin);
+        panel.offset(region.left, region.top);
+        return panel;
+    }
+
+    /** Project the kit's windowSegments and segmentOf for an axis-aligned fold. */
+    static Rect segment(Rect window, Rect trigger, Rect fold, boolean horizontal, boolean occluding) {
+        int span = horizontal ? window.height() : window.width();
+        int lo = Math.max(0, Math.min(span, horizontal ? fold.top : fold.left));
+        int hi = Math.max(lo, Math.min(span, lo + (horizontal ? fold.height() : fold.width())));
+        int end = occluding ? lo : (lo + hi) / 2;
+        int start = occluding ? hi : end;
+        float center = horizontal ? trigger.exactCenterY() : trigger.exactCenterX();
+        int startEdge = horizontal ? trigger.top : trigger.left;
+        int endEdge = horizontal ? trigger.bottom : trigger.right;
+        boolean leading = center < end || (center < start &&
+            Math.max(0, end - startEdge) >= Math.max(0, endEdge - start));
+        if (start >= span && end > 0) leading = true;
+        if (end == 0) leading = false;
+        if ((leading && end == 0) || (!leading && start >= span)) return window;
+        return horizontal
+            ? new Rect(0, leading ? 0 : start, window.width(), leading ? end : span)
+            : new Rect(leading ? 0 : start, 0, leading ? end : span, window.height());
+    }
 }

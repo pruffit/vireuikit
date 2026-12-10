@@ -18,6 +18,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import androidx.window.layout.FoldingFeature;
 import dev.vireuikit.controls.VireButton;
 import org.json.JSONObject;
 
@@ -42,6 +43,7 @@ final class TrackMenu {
     private final int backgroundImportance;
     private final int backgroundFocus;
     private boolean open;
+    private FoldingFeature fold;
     private boolean glass;
     private int lensWidth;
     private int lensHeight;
@@ -111,9 +113,40 @@ final class TrackMenu {
         panel.addView(next, new LinearLayout.LayoutParams(MATCH_PARENT, dp(TrackMenuModel.MENU_ROW_DP)));
         panel.addView(disabled, new LinearLayout.LayoutParams(MATCH_PARENT, dp(TrackMenuModel.MENU_ROW_DP)));
         root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (open && (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)) placePanel();
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) updatePlacement();
         });
         root.getViewTreeObserver().addOnPreDrawListener(this::bindLens);
+    }
+
+    void setFold(FoldingFeature feature) {
+        fold = feature != null && feature.getState() == FoldingFeature.State.HALF_OPENED ? feature : null;
+        if (root.isLaidOut()) updatePlacement();
+    }
+
+    private void updatePlacement() {
+        Rect window = new Rect(0, 0, root.getWidth(), root.getHeight());
+        Rect region = window;
+        if (fold != null) {
+            Rect hinge = new Rect(fold.getBounds());
+            int[] location = new int[2];
+            root.getLocationInWindow(location);
+            hinge.offset(-location[0], -location[1]);
+            region = TrackMenuPlacement.segment(window,
+                new Rect(trigger.getLeft(), trigger.getTop(), trigger.getRight(), trigger.getBottom()), hinge,
+                fold.getOrientation() == FoldingFeature.Orientation.HORIZONTAL,
+                fold.getOcclusionType() == FoldingFeature.OcclusionType.FULL);
+        }
+        trigger.setTranslationX(fold == null ? 0 :
+            fitTrigger(trigger.getLeft(), trigger.getWidth(), region.left, region.right));
+        trigger.setTranslationY(fold == null ? 0 :
+            fitTrigger(trigger.getTop(), trigger.getHeight(), region.top, region.bottom));
+        if (open) placePanel(region);
+    }
+
+    private int fitTrigger(int position, int size, int start, int end) {
+        if (position >= start && position + size <= end) return 0;
+        int margin = dp(8);
+        return Math.max(start + margin, Math.min(position, end - margin - size)) - position;
     }
 
     private Button item(Activity activity, int name) {
@@ -133,7 +166,7 @@ final class TrackMenu {
         return item;
     }
 
-    private void placePanel() {
+    private void placePanel(Rect region) {
         int naturalContent = 0;
         for (int i = 0; i < panel.getChildCount(); i++) {
             Button item = (Button) panel.getChildAt(i);
@@ -146,10 +179,9 @@ final class TrackMenu {
             panel.getPaddingTop() + panel.getPaddingBottom();
         Rect body = new Rect();
         trigger.copyRestingBodyBounds(body);
-        body.offset(trigger.getLeft(), trigger.getTop());
+        body.offset(Math.round(trigger.getX()), Math.round(trigger.getY()));
         // The default menuPlacement inset is eight dp.
-        Rect box = TrackMenuPlacement.place(body, naturalWidth, naturalHeight,
-            root.getWidth(), root.getHeight(), dp(8));
+        Rect box = TrackMenuPlacement.placeInRegion(body, naturalWidth, naturalHeight, region, dp(8));
         FrameLayout.LayoutParams layout = (FrameLayout.LayoutParams) panel.getLayoutParams();
         layout.width = box.width();
         layout.height = box.height();
@@ -159,7 +191,8 @@ final class TrackMenu {
         Log.d("TrackMenuGeometry", "viewport=" + root.getWidth() + "," + root.getHeight() +
             " trigger=" + body.left + "," + body.top + "," + body.width() + "," + body.height() +
             " natural=" + naturalWidth + "," + naturalHeight +
-            " panel=" + box.left + "," + box.top + "," + box.width() + "," + box.height());
+            " panel=" + box.left + "," + box.top + "," + box.width() + "," + box.height() +
+            " region=" + region.left + "," + region.top + "," + region.width() + "," + region.height());
     }
 
     void setGlass(boolean enabled) {
@@ -172,7 +205,7 @@ final class TrackMenu {
     void open() {
         if (open) return;
         open = true;
-        placePanel();
+        updatePlacement();
         background.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         background.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         trigger.setVisibility(View.INVISIBLE);

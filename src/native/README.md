@@ -179,6 +179,33 @@ it exits normally or fails an assertion. After an interrupted process, use
 the saved `original-size.json` with `adb shell wm size <previous>` (or
 `adb shell wm size reset` when the saved override is null).
 
+### Track menu on a folding display
+
+Use a separate AVD named `VireUIKit_Fold_Test` with the installed Android 36
+Google APIs x86_64 image and the Pixel 9 Pro Fold profile. The existing
+`VireMusic_Test` uses a single display.
+
+```sh
+avdmanager create avd -n VireUIKit_Fold_Test -k 'system-images;android-36;google_apis;x86_64' -d pixel_9_pro_fold
+emulator -avd VireUIKit_Fold_Test
+# From src/native after the AVD boots:
+./gradlew installDebug
+npm run check:fold-menu
+```
+
+The check drives the hinge sensor through 180°, 90°, 0° and 180° and
+restores its original angle. It collects Android device state, the active
+physical display, activity lifecycle, PNG and accessibility XML under
+`build/fold-menu-check/`. It verifies the open menu, focused item, active
+track and 48 dp targets as the app moves between inner and cover displays.
+On the reference AVD, Android hides the activity when switching to the cover
+display. The check brings that same activity back to the foreground.
+
+The lab uses AndroidX WindowManager's actual fold bounds. In half-open
+posture, the trigger and settled menu use a single segment. This run covers
+the vertical book fold and cover-screen reentry. Horizontal tabletop and
+activity recreation are separate checks.
+
 ### Release menu frame timing
 
 Use the 440 × 800, 160 dpi reference AVD. Build `assembleRelease` and locally

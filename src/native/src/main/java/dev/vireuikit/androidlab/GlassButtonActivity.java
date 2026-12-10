@@ -15,6 +15,12 @@ import android.view.View;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import androidx.core.util.Consumer;
+import androidx.window.java.layout.WindowInfoTrackerCallbackAdapter;
+import androidx.window.layout.DisplayFeature;
+import androidx.window.layout.FoldingFeature;
+import androidx.window.layout.WindowInfoTracker;
+import androidx.window.layout.WindowLayoutInfo;
 import dev.vireuikit.controls.VireButton;
 import dev.vireuikit.controls.VireIconButton;
 import org.json.JSONObject;
@@ -29,6 +35,8 @@ public final class GlassButtonActivity extends Activity {
     private static final int PAPER = 0xffeeeeee;
     private int activations;
     private TrackMenu menu;
+    private WindowInfoTrackerCallbackAdapter windowInfo;
+    private final Consumer<WindowLayoutInfo> foldChanged = this::applyFold;
 
     @Override
     public void onCreate(Bundle state) {
@@ -88,6 +96,7 @@ public final class GlassButtonActivity extends Activity {
         bindLens(root, action, glass, rest, held, density);
         if (trackMenu) {
             menu = new TrackMenu(this, root, scene, action, glass, rawBackdrop, backdropOnly, edgeMenu, advance);
+            windowInfo = new WindowInfoTrackerCallbackAdapter(WindowInfoTracker.getOrCreate(this));
             action.setOnClickListener(view -> menu.open());
             if (getIntent().getBooleanExtra("widthClass", false)) showWindowClass(root, scene);
         } else {
@@ -106,6 +115,34 @@ public final class GlassButtonActivity extends Activity {
                 new MenuFrameRun(Objects.requireNonNull(tracks), enabled, everyVsync).start();
             }, 500);
         }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (windowInfo != null) windowInfo.addWindowLayoutInfoListener(this, getMainExecutor(), foldChanged);
+    }
+
+    @Override
+    protected void onStop() {
+        if (windowInfo != null) windowInfo.removeWindowLayoutInfoListener(foldChanged);
+        super.onStop();
+    }
+
+    private void applyFold(WindowLayoutInfo info) {
+        for (DisplayFeature display : info.getDisplayFeatures()) {
+            if (display instanceof FoldingFeature) {
+                FoldingFeature feature = (FoldingFeature) display;
+                Rect fold = feature.getBounds();
+                Log.d("TrackMenuPosture", "state=" + feature.getState() + " orientation=" + feature.getOrientation() +
+                    " occlusion=" + feature.getOcclusionType() + " fold=" + fold.left + "," + fold.top + "," +
+                    fold.width() + "," + fold.height());
+                menu.setFold(feature);
+                return;
+            }
+        }
+        Log.d("TrackMenuPosture", "state=NO_FOLD");
+        menu.setFold(null);
     }
 
     private final class MenuFrameRun implements Choreographer.VsyncCallback {
@@ -194,7 +231,7 @@ public final class GlassButtonActivity extends Activity {
                 return true;
             }
             action.copyBodyBounds(bounds);
-            bounds.offset(action.getLeft(), action.getTop());
+            bounds.offset(Math.round(action.getX()), Math.round(action.getY()));
             int width = glass.getWidth();
             int height = glass.getHeight();
             if (bounds.isEmpty() || width <= 0 || height <= 0) return true;

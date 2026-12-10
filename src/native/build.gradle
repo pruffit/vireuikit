@@ -21,6 +21,11 @@ android {
     sourceSets.main.java.srcDir(generatedSources)
 }
 
+dependencies {
+    implementation 'androidx.core:core:1.8.0'
+    implementation 'androidx.window:window-java:1.5.0'
+}
+
 tasks.register('generateGlassAssets', Exec) {
     inputs.files('generate-glass.mjs', 'package-lock.json')
     inputs.dir('node_modules/vireglass/dist')

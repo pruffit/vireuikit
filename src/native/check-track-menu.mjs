@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'esbuild';
 import { PNG } from 'pngjs';
 
 const app = 'dev.vireuikit.androidlab';
 const adaptive = process.argv.includes('--adaptive');
 const input = process.argv.includes('--input');
-const evidence = input ? 'build/menu-input-check' :
+const fold = process.argv.includes('--fold');
+const evidence = fold ? 'build/fold-menu-check' : input ? 'build/menu-input-check' :
   adaptive ? 'build/window-width-check' : 'build/track-menu-check';
 const dumpPath = '/data/local/tmp/vireuikit-track-menu.xml';
 const adb = (...args) => execFileSync('adb', args, { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
@@ -17,13 +19,14 @@ mkdirSync(evidence, { recursive: true });
 
 const reference = await build({
   stdin: {
-    contents: "export { menuPlacement } from '../kit/menu.ts'; export { widthClass } from '../kit/adaptive/classes.ts';",
+    contents: "export { menuPlacement } from '../kit/menu.ts'; export { widthClass } from '../kit/adaptive/classes.ts';" +
+      " export { windowSegments, segmentOf } from '../kit/adaptive/context.ts';",
     resolveDir: process.cwd(),
   },
   alias: { vireglass: fileURLToPath(import.meta.resolve('vireglass')) },
   bundle: true, format: 'esm', platform: 'node', write: false,
 });
-const { menuPlacement, widthClass } = await import('data:text/javascript;base64,' +
+const { menuPlacement, widthClass, windowSegments, segmentOf } = await import('data:text/javascript;base64,' +
   Buffer.from(reference.outputFiles[0].contents).toString('base64'));
 
 function readUi(name) {
@@ -58,11 +61,11 @@ function tap(target) {
   shell('input', 'touchscreen', 'tap', String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
 }
 
-function capture(name, width = 440) {
-  const png = adb('exec-out', 'screencap', '-p');
+function capture(name, width = 440, height = 800, displayId) {
+  const png = adb('exec-out', 'screencap', '-p', ...(displayId ? ['-d', displayId] : []));
   writeFileSync(evidence + '/' + name + '.png', png);
   const image = PNG.sync.read(png);
-  assert.deepEqual([image.width, image.height], [width, 800], 'Unexpected reference AVD screenshot size');
+  assert.deepEqual([image.width, image.height], [width, height], 'Unexpected reference AVD screenshot size');
   return image;
 }
 
@@ -73,7 +76,7 @@ function assertClosed(ui, count, title) {
   node(ui, 'Activations: ' + count);
 }
 
-function menuItems(opened, edge = false) {
+function menuItems(opened, edge = false, target = 48) {
   const disabledLabel = edge ? 'Add to the listening queue' : 'Add to queue';
   for (const label of ['Track options', 'Glass', 'Northbound', 'Night Bus']) {
     assert(!named(opened, label), 'Background announced while the menu is open: ' + label);
@@ -86,13 +89,13 @@ function menuItems(opened, edge = false) {
   assert.equal(next.enabled, 'true');
   assert.equal(next.clickable, 'true');
   const [left, top, right, bottom] = bounds(next);
-  assert(right - left >= 48 && bottom - top >= 48, 'Expected a 48 dp menu item target');
+  assert(right - left >= target && bottom - top >= target, 'Expected a 48 dp menu item target');
   const disabled = node(opened, disabledLabel);
   assert.equal(disabled.class, 'android.widget.Button');
   assert.equal(disabled.enabled, 'false');
   assert.equal(disabled.focusable, 'false');
   const [disabledLeft, disabledTop, disabledRight, disabledBottom] = bounds(disabled);
-  assert(disabledRight - disabledLeft >= 48 && disabledBottom - disabledTop >= 48,
+  assert(disabledRight - disabledLeft >= target && disabledBottom - disabledTop >= target,
     'Expected the disabled menu item to retain its 48 dp layout');
   const row = opened.find(node => node.class === 'android.widget.LinearLayout');
   assert(row, 'Expected the native menu panel');
@@ -243,6 +246,10 @@ if (adaptive) {
   adaptiveRoundTrip();
   process.exit(0);
 }
+if (fold) {
+  await foldRoundTrip();
+  process.exit(0);
+}
 if (input) {
   inputRoundTrip();
   process.exit(0);
@@ -339,4 +346,113 @@ function inputRoundTrip() {
   assertClosed(readUi('dismissed'), 2, 'Northbound');
   writeFileSync(evidence + '/geometry.json', JSON.stringify({ ...geometry, triggerHitBounds: trigger }, null, 2) + '\n');
   console.log('Menu input: touch → keyboard → touch, two activations at fixed width');
+}
+
+async function foldRoundTrip() {
+  assert.match(adb('emu', 'avd', 'name').toString(), /^VireUIKit_Fold_Test\s/m);
+  const component = app + '/.GlassButtonActivity';
+  const transitions = [];
+  const angle = async (value, state) => {
+    assert.match(adb('emu', 'sensor', 'set', 'hinge-angle0', String(value)).toString(), /OK/);
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const current = shell('cmd', 'device_state', 'state');
+      if (current.includes("name='" + state + "'")) return current;
+      await delay(300);
+    }
+    assert.fail('Android did not commit hinge state ' + state);
+  };
+  const readHingeAngle = () => adb('emu', 'sensor', 'get', 'hinge-angle0').toString()
+    .match(/^hinge-angle0 = (\d+(?:\.\d+)?)\s*$/m)?.[1];
+  const initialAngle = readHingeAngle();
+  assert(initialAngle, 'No hinge sensor available');
+  writeFileSync(evidence + '/original-hinge.txt', initialAngle + '\n');
+  try {
+    await angle(180, 'OPENED');
+    shell('input', 'keyevent', 'KEYCODE_WAKEUP');
+    shell('wm', 'dismiss-keyguard');
+    const closed = launch('glass');
+    tap(open(closed, 'opening-for-selection').next);
+    const advanced = readUi('track-advanced');
+    assertClosed(advanced, 1, 'Night Bus');
+    focusTrigger(advanced);
+    shell('input', 'keyboard', 'keyevent', 'KEYCODE_ENTER');
+    let activeRecord;
+    for (const [name, value, state] of [
+      ['open', 180, 'OPENED'], ['book', 90, 'HALF_OPENED'],
+      ['folded', 0, 'CLOSED'], ['reopened', 180, 'OPENED'],
+    ]) {
+      const deviceState = await angle(value, state);
+      await delay(600);
+      const beforeWake = shell('dumpsys', 'activity', 'activities');
+      shell('input', 'keyevent', 'KEYCODE_WAKEUP');
+      shell('wm', 'dismiss-keyguard');
+      const current = shell('dumpsys', 'activity', 'activities');
+      const reentry = !current.split(/\r?\n/).some(line =>
+        line.includes('topResumedActivity') && line.includes(app));
+      if (reentry) {
+        shell('am', 'start', '-W', '--activity-single-top', '--activity-reorder-to-front', '-n', component,
+          '--ez', 'trackBackdrop', 'true', '--ez', 'trackMenu', 'true', '--ez', 'glass', 'true');
+      }
+      const afterReentry = reentry ? shell('dumpsys', 'activity', 'activities') : current;
+      const resumed = afterReentry.match(/topResumedActivity=ActivityRecord\{(\w+) [^\n]*dev\.vireuikit\.androidlab\/\.GlassButtonActivity/)?.[1];
+      assert(resumed, 'The track scene did not resume in ' + name);
+      activeRecord ??= resumed;
+      assert.equal(resumed, activeRecord, 'The original activity was replaced in ' + name);
+      const display = shell('wm', 'size') + shell('wm', 'density');
+      const displayDump = shell('dumpsys', 'display');
+      const activeDisplay = displayDump.match(/isActive=true, displayId=0, uniqueId='local:(\d+)'/)?.[1];
+      assert(activeDisplay, 'No active physical display for the app');
+      const [width, height] = display.match(/Physical size: (\d+)x(\d+)/).slice(1).map(Number);
+      const density = Number(display.match(/Physical density: (\d+)/)[1]) / 160;
+      const pid = shell('pidof', app).trim();
+      const log = adb('logcat', '-d', '--pid', pid, '-s', 'TrackMenuGeometry', 'TrackMenuPosture').toString();
+      writeFileSync(evidence + '/' + name + '-device.txt', deviceState + display + displayDump + current);
+      writeFileSync(evidence + '/' + name + '-lifecycle.txt',
+        'Before wake\n' + beforeWake + '\nAfter wake\n' + current + '\nAfter reentry\n' + afterReentry);
+      writeFileSync(evidence + '/' + name + '-app.txt', log);
+      capture(name, width, height, activeDisplay);
+      const opened = menuItems(readUi(name), false, Math.round(48 * density));
+      assert.equal(opened.next.focused, 'true', 'Keyboard focus was lost in ' + name);
+      const rect = values => {
+        const [x, y, width, height] = values.split(',').map(Number);
+        return { x, y, width, height };
+      };
+      const values = [...log.matchAll(/viewport=(\S+) trigger=(\S+) natural=(\S+) panel=(\S+) region=(\S+)/g)].at(-1)?.slice(1);
+      assert(values, 'Missing app geometry in ' + name);
+      const [vw, vh] = values[0].split(',').map(Number);
+      const window = { width: vw, height: vh };
+      assert.deepEqual(window, { width, height });
+      const trigger = rect(values[1]);
+      const [naturalWidth, naturalHeight] = values[2].split(',').map(Number);
+      const panel = rect(values[3]);
+      const region = rect(values[4]);
+      const feature = [...log.matchAll(/state=(HALF_OPENED|FLAT|NO_FOLD)(?: orientation=(\w+) occlusion=(\w+) fold=(\S+))?/g)].at(-1)?.slice(1);
+      assert(feature, 'Missing AndroidX posture in ' + name);
+      let posture = { kind: 'flat' };
+      if (name === 'book') {
+        assert.deepEqual(feature.slice(0, 2), ['HALF_OPENED', 'VERTICAL']);
+        posture = { kind: 'book', fold: { bounds: rect(feature[3]), occluding: feature[2] === 'FULL' } };
+      } else {
+        assert.notEqual(feature[0], 'HALF_OPENED');
+      }
+      const expectedRegion = segmentOf(trigger, windowSegments({ window, posture }));
+      assert.deepEqual(region, expectedRegion, 'Menu must use its trigger segment');
+      assert.deepEqual(panel, menuPlacement(trigger, { width: naturalWidth, height: naturalHeight }, region,
+        { margin: Math.round(8 * density) }).rect);
+      assert.deepEqual(opened.panel, [panel.x, panel.y, panel.x + panel.width, panel.y + panel.height]);
+      transitions.push({ name, state, window, density, posture, trigger, panel, region, reentry,
+        activityRecord: resumed, physicalDisplayId: activeDisplay });
+    }
+    assert.notEqual(transitions[0].window.width, transitions[2].window.width, 'Folded display did not change');
+    assert.deepEqual(transitions[0].panel, transitions[3].panel);
+    shell('input', 'keyboard', 'keyevent', 'KEYCODE_ESCAPE');
+    const dismissed = readUi('dismissed');
+    assertClosed(dismissed, 1, 'Night Bus');
+    assert.equal(node(dismissed, 'Track options').focused, 'true');
+  } finally {
+    assert.match(adb('emu', 'sensor', 'set', 'hinge-angle0', initialAngle).toString(), /OK/);
+    assert.equal(Number(readHingeAngle()), Number(initialAngle), 'The hinge angle was not restored');
+  }
+  writeFileSync(evidence + '/geometry.json', JSON.stringify(transitions, null, 2) + '\n');
+  console.log('Fold menu: ' + transitions.map(step => step.state + ' ' + step.window.width + '×' + step.window.height).join(' → '));
 }
