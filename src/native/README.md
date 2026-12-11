@@ -160,8 +160,12 @@ insets. Scrolling in a shorter viewport remains outside this slice.
 
 Menu growth, full keyboard navigation, continuous spring
 and material transitions, finger pull, text-button defocus, other tiers and
-accessibility modes, web render parity, and release frame measurements remain in
+accessibility modes, optical parity, and physical-device release frame measurements remain in
 [#24](https://github.com/pruffit/vireuikit/issues/24).
+
+The [static platform parity gate](parity/README.md) compares the native text button,
+icon button and open menu with the published web atoms. It writes one side-by-side
+sheet and a machine-readable record of its geometry and semantics checks.
 
 ### Window width class
 

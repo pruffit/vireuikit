@@ -11,7 +11,9 @@
     "check:track-menu": "node check-track-menu.mjs",
     "check:window-width": "node check-track-menu.mjs --adaptive",
     "check:menu-input": "node check-track-menu.mjs --input",
-    "check:fold-menu": "node check-track-menu.mjs --fold"
+    "check:fold-menu": "node check-track-menu.mjs --fold",
+    "capture:platform-parity": "node parity/capture-android.mjs ../..",
+    "check:platform-parity": "node parity/check-platform-parity.mjs ../.."
   },
   "dependencies": {
     "vireglass": "3.7.0"
