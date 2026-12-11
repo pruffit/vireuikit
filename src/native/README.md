@@ -147,8 +147,7 @@ and keyboard on this same menu at 440 dp. It checks which item has keyboard
 focus, activation counts and the playing track, and verifies that the anchor
 and 48 dp targets stay fixed through both input paths. PNG and accessibility
 XML are saved in `build/menu-input-check/`. This uses Android's native input
-and focus handling on the touch-first lab. Mouse hover and device capability
-changes are separate checks.
+and focus handling on the touch-first lab.
 
 The check saves source, backdrop-only and active-glass frames and accessibility
 trees in `build/track-menu-check/`. It verifies selection and dismissal and
@@ -176,6 +175,35 @@ model, checks single selection and system reduced motion, and restores the
 starting animation scale. Video, frame logs and accessibility XML are saved
 in `build/menu-motion-check/`. This is a debug behavioral and visual check.
 The release timing driver opens the menu directly to measure the settled scene.
+
+### Pointer input on the reference phone
+
+The touch-first track scene keeps its touch body and hit area with a mouse
+or keyboard connected. A hovering mouse or stylus applies the control's
+hover material and the enabled menu row's hover ink. Keyboard focus has its
+own outline. Touch, mouse and keyboard keep the shared press response on
+the visible body while its hit area stays fixed.
+
+Build the debug app and its instrumentation APK. Use the same 440 × 800,
+160 dpi reference AVD and substitute its serial if different:
+
+```powershell
+.\gradlew.bat assembleDebug assembleDebugAndroidTest
+adb -s emulator-5568 install -r build/outputs/apk/debug/VireUIKitAndroidLab-debug.apk
+adb -s emulator-5568 install -r -t build/outputs/apk/androidTest/debug/VireUIKitAndroidLab-debug-androidTest.apk
+adb -s emulator-5568 shell am instrument -w dev.vireuikit.androidlab.test/dev.vireuikit.androidlab.TrackInputTest
+```
+
+Look for `track input PASS` and the delivered event source and tool. The
+test injects Android input events through the system input dispatcher and
+verifies what reaches the actual buttons. It compares glass hover pixels,
+row ink, keyboard focus, touch targets, viewport width and the activation
+count. Screenshots and accessibility XML are saved under `files/track-input/`
+in the debug app.
+The emulator run exercises injected mouse, touchscreen and key events.
+A separate Android View dispatch replay checks that a finger hover event
+does not apply the hover material.
+Physical pointer hot-plug and changes of the primary pointer remain open.
 
 The [static platform parity gate](parity/README.md) compares the native text button,
 icon button and open menu with the published web atoms. It writes one side-by-side

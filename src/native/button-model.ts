@@ -2,7 +2,7 @@ import { BUTTON_SIZES, defaultSize, iconButtonSize, menuSize, minTarget } from '
 import { pressResponse } from '../kit/response';
 import { ICON_DISABLED_INK_OPACITY, ICON_PRESS_INK_LOSS } from '../kit/icon-ink';
 import { atomMaterial, ATOM_AT_REST } from '../kit/atom';
-import { menuMaterial } from '../kit/menu';
+import { menuItemFill, menuMaterial } from '../kit/menu';
 export { DEFAULT_GROWTH_TIMING } from '../kit/morph';
 export { WIDTH_BREAKPOINTS } from '../kit/adaptive/classes';
 import { circleGeometry, debugIndex, MAX_BEVEL_FRACTION, resolveOptics, RIM_FRACTION, sizeGain, toLensProps,
@@ -36,6 +36,9 @@ export const metrics = {
   MENU_RADIUS_DP: menu.radius,
   MENU_LABEL_PAD_DP: menu.labelPad,
   MENU_TRAILING_DP: menu.row,
+  MENU_ITEM_RADIUS_DP: menu.itemRadius,
+  MENU_ITEM_ACTIVE_FILL: menuItemFill({ active: true, pressed: false, disabled: false }),
+  MENU_ITEM_PRESSED_FILL: menuItemFill({ active: true, pressed: true, disabled: false }),
 };
 
 // The light Android lab theme supplies dark foreground ink.
@@ -84,9 +87,9 @@ function widthProfile(channelFor: (width: number, density: number) => ReturnType
   };
 }
 
-function lensFor(kind: 'button' | 'iconButton', pressed: 0 | 1) {
+function lensFor(kind: 'button' | 'iconButton', pressed: 0 | 1, hovered: 0 | 1) {
   const isIcon = kind === 'iconButton';
-  const optics = resolveOptics(atomMaterial(material, kind, { ...ATOM_AT_REST, pressed }));
+  const optics = resolveOptics(atomMaterial(material, kind, { ...ATOM_AT_REST, pressed, hovered }));
   const baseline = isIcon ? icon.height : size.height;
   const height = Math.round(baseline * (1 + pressed * pressResponse(kind).grow));
   const channelFor = (width: number, density: number) => toLensProps(optics, {
@@ -95,8 +98,16 @@ function lensFor(kind: 'button' | 'iconButton', pressed: 0 | 1) {
   return widthProfile(channelFor, height, isIcon ? 1 : 1025 - height);
 }
 
-export const buttonLens = { rest: lensFor('button', 0), held: lensFor('button', 1) };
-export const iconLens = { rest: lensFor('iconButton', 0), held: lensFor('iconButton', 1) };
+function lensProfiles(kind: 'button' | 'iconButton') {
+  return {
+    rest: lensFor(kind, 0, 0),
+    hover: lensFor(kind, 0, 1),
+    held: lensFor(kind, 1, 0),
+  };
+}
+
+export const buttonLens = lensProfiles('button');
+export const iconLens = lensProfiles('iconButton');
 const menuOptics = resolveOptics(menuMaterial(material, 0));
 const settledMenuLens = widthProfile((width, density) => toLensProps(menuOptics, {
   width, height: menuHeight, cornerRadius: menu.radius,

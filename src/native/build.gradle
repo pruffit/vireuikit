@@ -14,6 +14,7 @@ android {
         applicationId 'dev.vireuikit.androidlab'
         minSdk 33
         targetSdk 36
+        testInstrumentationRunner 'dev.vireuikit.androidlab.TrackInputTest'
     }
 
     sourceSets.main.assets.srcDir(generatedAssets)

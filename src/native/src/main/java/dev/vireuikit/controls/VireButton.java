@@ -18,6 +18,8 @@ import android.widget.Button;
 
 /** The kit's plain labeled action button in the touch tier. */
 public class VireButton extends Button {
+    public enum MaterialState { REST, HOVER, PRESS }
+
     private static final float FOCUS_INSET_DP = 4f;
     private static final int[] ENABLED_STATE = { android.R.attr.state_enabled };
     private final float density;
@@ -27,6 +29,8 @@ public class VireButton extends Button {
     private final float padding;
     private final boolean iconOnly;
     private boolean plainBodyVisible = true;
+    private final PointerHover pointerHover = new PointerHover(this);
+    private boolean keyboardFocusVisible = true;
 
     public VireButton(Context context) {
         this(context, false);
@@ -73,7 +77,7 @@ public class VireButton extends Button {
 
     /** Bounds of the visible body in local pixels, also used by the plain drawable. */
     public void copyBodyBounds(Rect out) {
-        float scale = isEnabled() && isPressed() ? maxScale : 1f;
+        float scale = materialState() == MaterialState.PRESS ? maxScale : 1f;
         copyBodyBounds(out, scale);
     }
 
@@ -102,7 +106,20 @@ public class VireButton extends Button {
     public void setMenuCarried(boolean carried) {
         if (menuCarried == carried) return;
         menuCarried = carried;
+        if (carried) pointerHover.clear();
         invalidate();
+    }
+
+    public void setKeyboardFocusVisible(boolean visible) {
+        if (keyboardFocusVisible == visible) return;
+        keyboardFocusVisible = visible;
+        invalidate();
+    }
+
+    public MaterialState materialState() {
+        if (!isEnabled()) return MaterialState.REST;
+        if (isPressed()) return MaterialState.PRESS;
+        return pointerHover.active() ? MaterialState.HOVER : MaterialState.REST;
     }
 
     private final class Capsule extends Drawable {
@@ -112,8 +129,8 @@ public class VireButton extends Button {
 
         @Override
         public void draw(Canvas canvas) {
-            boolean pressed = isEnabled() && isPressed();
-            float scale = pressed ? maxScale : 1f;
+            MaterialState state = materialState();
+            float scale = state == MaterialState.PRESS ? maxScale : 1f;
             copyBodyBounds(body);
             float corner = dp(radius) * scale;
             int ink = getTextColors().getColorForState(ENABLED_STATE, getCurrentTextColor());
@@ -121,19 +138,21 @@ public class VireButton extends Button {
             if (plainBodyVisible && !menuCarried) {
                 fill.setBounds(body);
                 fill.setCornerRadius(corner);
-                int opacity = Math.round(Color.alpha(ink) * (pressed ? 0.24f : 0.10f));
+                float plainAlpha = state == MaterialState.HOVER ? 0.16f
+                    : state == MaterialState.REST ? 0.10f : 0.24f;
+                int opacity = Math.round(Color.alpha(ink) * plainAlpha);
                 fill.setColor(Color.argb(opacity, Color.red(ink), Color.green(ink), Color.blue(ink)));
                 fill.draw(canvas);
             }
 
-            if (!menuCarried && isEnabled() && isFocused() && !isInTouchMode()) {
+            if (!menuCarried && keyboardFocusVisible && isEnabled() && isFocused() && !isInTouchMode()) {
                 int inset = Math.round(dp(FOCUS_INSET_DP));
                 outline.setBounds(body.left - inset, body.top - inset, body.right + inset, body.bottom + inset);
                 outline.setCornerRadius(corner + inset);
                 outline.setStroke(Math.round(dp(2f)), ink);
                 outline.draw(canvas);
             }
-            drawGlyph(canvas, ink, pressed ? scale : 1f);
+            drawGlyph(canvas, ink, scale);
         }
 
         @Override
@@ -159,13 +178,39 @@ public class VireButton extends Button {
     @Override
     protected void drawableStateChanged() {
         super.drawableStateChanged();
+        if (!isEnabled() && pointerHover != null) pointerHover.clear();
         invalidate();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        pointerHover.attach();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        pointerHover.detach();
+        super.onDetachedFromWindow();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused) pointerHover.clear();
+    }
+
+    @Override
+    public boolean onHoverEvent(MotionEvent event) {
+        pointerHover.update(event);
+        return super.onHoverEvent(event);
     }
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         // Cancel on leaving the target itself, including a leave-and-reenter gesture.
         int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN && PointerHover.isFingerTouch(event)) pointerHover.clear();
         if (isEnabled() && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) &&
             (event.getX() < 0 || event.getY() < 0 ||
              event.getX() >= getWidth() || event.getY() >= getHeight())) {

@@ -10,7 +10,9 @@ import android.os.Bundle;
 import android.util.Log;
 import android.view.Choreographer;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.CheckBox;
 import android.widget.FrameLayout;
@@ -26,6 +28,7 @@ import dev.vireuikit.controls.VireIconButton;
 import org.json.JSONObject;
 import java.util.Objects;
 import java.util.Locale;
+import java.util.EnumMap;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -35,6 +38,7 @@ public final class GlassButtonActivity extends Activity {
     private static final int PAPER = 0xffeeeeee;
     private int activations;
     private TrackMenu menu;
+    private VireButton action;
     private WindowInfoTrackerCallbackAdapter windowInfo;
     private final Consumer<WindowLayoutInfo> foldChanged = this::applyFold;
 
@@ -58,9 +62,10 @@ public final class GlassButtonActivity extends Activity {
         glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         scene.addView(glass, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
-        VireButton action = iconButton
+        action = iconButton
             ? new VireIconButton(this, getDrawable(R.drawable.ic_next_track), getText(R.string.next_track))
             : new VireButton(this);
+        action.setKeyboardFocusVisible(false);
         int label = getIntent().getBooleanExtra("shortLabel", false)
             ? R.string.play_action : R.string.continue_action;
         if (!iconButton) action.setText(trackMenu ? R.string.track_options : trackBackdrop ? R.string.next_track : label);
@@ -91,9 +96,11 @@ public final class GlassButtonActivity extends Activity {
 
         boolean backdropOnly = getIntent().getBooleanExtra("backdropOnly", false);
         JSONObject lens = LensShader.readConfig(this, iconButton ? "icon-lens.json" : "button-lens.json");
-        LensState rest = new LensState(this, lens, "rest", density, backdropOnly);
-        LensState held = new LensState(this, lens, "held", density, backdropOnly);
-        bindLens(root, action, glass, rest, held, density);
+        EnumMap<VireButton.MaterialState, LensState> profiles = new EnumMap<>(VireButton.MaterialState.class);
+        profiles.put(VireButton.MaterialState.REST, new LensState(this, lens, "rest", density, backdropOnly));
+        profiles.put(VireButton.MaterialState.HOVER, new LensState(this, lens, "hover", density, backdropOnly));
+        profiles.put(VireButton.MaterialState.PRESS, new LensState(this, lens, "held", density, backdropOnly));
+        bindLens(root, action, glass, profiles, density);
         if (trackMenu) {
             menu = new TrackMenu(this, root, scene, action, glass, rawBackdrop, backdropOnly, edgeMenu, advance);
             windowInfo = new WindowInfoTrackerCallbackAdapter(WindowInfoTracker.getOrCreate(this));
@@ -221,7 +228,7 @@ public final class GlassButtonActivity extends Activity {
     }
 
     private void bindLens(FrameLayout root, VireButton action, View glass,
-                                 LensState rest, LensState held, float density) {
+                                 EnumMap<VireButton.MaterialState, LensState> profiles, float density) {
         Rect bounds = new Rect();
         Rect previous = new Rect();
         int[] previousScene = new int[3];
@@ -236,12 +243,12 @@ public final class GlassButtonActivity extends Activity {
             int width = glass.getWidth();
             int height = glass.getHeight();
             if (bounds.isEmpty() || width <= 0 || height <= 0) return true;
-            boolean pressed = action.isEnabled() && action.isPressed();
-            int state = pressed ? 1 : 0;
+            VireButton.MaterialState material = action.materialState();
+            int state = material.ordinal();
             boolean materialChanged = state != previousScene[2] || bounds.width() != previous.width();
             if (materialChanged || !bounds.equals(previous) ||
                 width != previousScene[0] || height != previousScene[1]) {
-                LensState lens = pressed ? held : rest;
+                LensState lens = profiles.get(material);
                 RuntimeShader shader = lens.shader;
                 if (materialChanged) lens.optics.apply(shader, bounds.width(), density);
                 float halfW = bounds.width() / 2f;
@@ -269,12 +276,27 @@ public final class GlassButtonActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        // Android can consume the first navigation down event while leaving touch mode.
+        if (event.isFromSource(InputDevice.SOURCE_KEYBOARD) || event.isFromSource(InputDevice.SOURCE_DPAD)) {
+            setKeyboardFocusVisible(true);
+        }
         if (menu != null && menu.handleRetractingKey(event)) return true;
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && menu != null && menu.isOpen()) {
             if (event.getAction() == KeyEvent.ACTION_UP) menu.close();
             return true;
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) setKeyboardFocusVisible(false);
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void setKeyboardFocusVisible(boolean visible) {
+        if (action != null) action.setKeyboardFocusVisible(visible);
+        if (menu != null) menu.setKeyboardFocusVisible(visible);
     }
 
     @Override

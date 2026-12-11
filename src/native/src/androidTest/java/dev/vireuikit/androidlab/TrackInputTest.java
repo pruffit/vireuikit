@@ -1,0 +1,384 @@
+package dev.vireuikit.androidlab;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Xml;
+import android.view.InputDevice;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.TextView;
+import dev.vireuikit.controls.VireButton;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
+import org.xmlpull.v1.XmlSerializer;
+
+/** Uses Android InputDispatcher, and records the source and tool delivered to the kit views. */
+public final class TrackInputTest extends Instrumentation {
+    private static final int MOUSE = InputDevice.SOURCE_MOUSE;
+    private static final int FINGER = InputDevice.SOURCE_TOUCHSCREEN;
+    private final List<String> delivered = new ArrayList<>();
+    private Activity activity;
+    private View decor;
+    private long downTime;
+
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        start();
+    }
+
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        try {
+            exercise();
+            result.putString("stream", "\ntrack input PASS\nDelivered events: " + delivered
+                + "\nFinger HOVER_MOVE is a separate View dispatch replay.\n");
+            finish(Activity.RESULT_OK, result);
+        } catch (Throwable problem) {
+            result.putString("stream", "\ntrack input FAIL\n" + android.util.Log.getStackTraceString(problem)
+                + "\nDelivered events: " + delivered + "\n");
+            finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private void exercise() throws Exception {
+        AccessibilityServiceInfo accessibility = getUiAutomation().getServiceInfo();
+        accessibility.flags &= ~AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+        getUiAutomation().setServiceInfo(accessibility);
+        Intent scene = new Intent(Intent.ACTION_MAIN).setClass(getTargetContext(), GlassButtonActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("trackBackdrop", true).putExtra("trackMenu", true).putExtra("glass", true);
+        activity = startActivitySync(scene);
+        decor = activity.getWindow().getDecorView();
+        await(() -> decor.hasWindowFocus() && decor.getWidth() == 440 && decor.getHeight() == 800, "reference window");
+        VireButton trigger = (VireButton) find("Track options");
+        Rect target = measured(trigger);
+        Rect body = body(trigger);
+        require(target.width() >= 48 && target.height() >= 48 && body.height() == 44, "reference hit and body tiers");
+        observe(trigger, "trigger");
+
+        move(MOUSE, 15, 320);
+        Bitmap rest = image("trigger-rest");
+        move(MOUSE, body.right - 4, body.centerY());
+        await(() -> trigger.materialState() == VireButton.MaterialState.HOVER, "mouse hover");
+        expectDelivery("trigger:hover", MOUSE, MotionEvent.TOOL_TYPE_MOUSE);
+        Bitmap mouse = image("trigger-mouse-hover");
+        require(changed(rest, mouse, sample(body)) > 0, "glass hover contributes visible pixels");
+        require(body.equals(body(trigger)) && target.equals(measured(trigger)), "mouse changed touch geometry");
+        require(find("Activations: 0") != null, "hover activated the action");
+
+        move(MOUSE, 15, 320);
+        await(() -> trigger.materialState() == VireButton.MaterialState.REST, "mouse exit clears hover");
+        require(changed(rest, image("trigger-mouse-exit"), sample(body)) == 0, "mouse exit did not restore the lens");
+        MotionEvent fingerHover = motionEvent(FINGER, MotionEvent.ACTION_HOVER_MOVE,
+            target.width() / 2f, target.height() / 2f);
+        try {
+            runOnMainSync(() -> trigger.dispatchGenericMotionEvent(fingerHover));
+        } finally {
+            fingerHover.recycle();
+        }
+        expectDelivery("trigger:hover", FINGER, MotionEvent.TOOL_TYPE_FINGER);
+        require(onMain(trigger::materialState) == VireButton.MaterialState.REST, "finger hover activated the lens");
+
+        float hitEdge = target.left + 1;
+        require(hitEdge < body.left, "expected space between body and target at the left edge");
+        motion(FINGER, MotionEvent.ACTION_DOWN, hitEdge, target.centerY());
+        await(() -> trigger.materialState() == VireButton.MaterialState.PRESS, "finger hold at the hit edge");
+        expectDelivery("trigger:down", FINGER, MotionEvent.TOOL_TYPE_FINGER);
+        require(body(trigger).height() > body.height(), "finger hold did not grow the body");
+        require(measured(trigger).equals(target), "finger hold changed layout");
+        motion(FINGER, MotionEvent.ACTION_UP, hitEdge, target.centerY());
+
+        await(() -> rowReady(findOnMain(decor, "Next track")), "pointer menu ready");
+        View next = find("Next track");
+        View disabled = find("Add to queue");
+        Rect nextBounds = measured(next);
+        Rect disabledBounds = measured(disabled);
+        require(nextBounds.height() == 48 && disabledBounds.height() == 48, "Android row hit targets");
+        require(!onMain(next::isFocused), "touch-opened menu has keyboard focus");
+        observe(next, "row");
+
+        settle(new Rect(0, 360, 440, 520));
+        Bitmap rowRest = image("menu-rest");
+        move(MOUSE, nextBounds.right - 5, nextBounds.centerY());
+        await(() -> hasDelivery("row:hover", MOUSE, MotionEvent.TOOL_TYPE_MOUSE), "mouse dispatched to row");
+        Bitmap rowHover = image("menu-row-hover");
+        require(changed(rowRest, rowHover, sample(nextBounds)) > 0, "mouse hover drew no row ink");
+        require(!onMain(next::isFocused), "hover gave the row keyboard focus");
+        move(MOUSE, disabledBounds.right - 5, disabledBounds.centerY());
+        Bitmap disabledHover = image("menu-disabled-hover");
+        require(changed(rowRest, disabledHover, sample(nextBounds)) == 0, "leaving the row did not clear hover");
+        require(changed(rowRest, disabledHover, sample(disabledBounds)) == 0, "disabled row drew hover ink");
+        require(find("Activations: 0") != null, "row hover activated the action");
+
+        move(MOUSE, 15, 320);
+        key(KeyEvent.KEYCODE_TAB);
+        await(next::isFocused, "keyboard focuses open row");
+        require(nextBounds.equals(measured(next)) && disabledBounds.equals(measured(disabled)), "keyboard changed row targets");
+        Bitmap keyboardFocus = image("menu-keyboard-focus");
+        Rect focusEdge = new Rect(nextBounds.centerX() - 6, nextBounds.top,
+            nextBounds.centerX() + 6, nextBounds.top + 2);
+        require(changed(rowRest, keyboardFocus, sample(nextBounds)) > 0
+            && changed(rowHover, keyboardFocus, focusEdge) > 0, "keyboard focus drew no separate outline");
+        key(KeyEvent.KEYCODE_ESCAPE);
+        await(() -> trigger.isShown() && trigger.isFocused()
+            && !rowReady(findOnMain(decor, "Next track")), "keyboard focus returns to trigger");
+        require(body.equals(body(trigger)) && target.equals(measured(trigger)), "keyboard changed trigger tier or hit area");
+        long keyboardTime = SystemClock.uptimeMillis();
+        keyEvent(keyboardTime, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE, 0);
+        await(() -> trigger.materialState() == VireButton.MaterialState.PRESS, "keyboard gives regular press feedback");
+        require(body(trigger).height() > body.height() && target.equals(measured(trigger)),
+            "keyboard press lost its response or changed the hit area");
+        keyEvent(keyboardTime, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SPACE, KeyEvent.FLAG_CANCELED);
+        await(() -> trigger.materialState() == VireButton.MaterialState.REST, "canceled key restores rest");
+        require(!onMain(() -> rowReady(findOnMain(decor, "Next track"))), "canceled key opened menu");
+
+        move(MOUSE, body.right - 4, body.centerY());
+        motion(MOUSE, MotionEvent.ACTION_DOWN, body.right - 4, body.centerY());
+        await(() -> trigger.materialState() == VireButton.MaterialState.PRESS, "mouse gives regular press feedback");
+        expectDelivery("trigger:down", MOUSE, MotionEvent.TOOL_TYPE_MOUSE);
+        require(body(trigger).height() > body.height() && target.equals(measured(trigger)),
+            "mouse press lost its response or changed the hit area");
+        motion(MOUSE, MotionEvent.ACTION_UP, body.right - 4, body.centerY());
+        await(() -> rowReady(findOnMain(decor, "Next track")), "mouse reopens menu");
+        require(!onMain(next::isFocused), "mouse reopening inherited keyboard item focus");
+        require(nextBounds.equals(measured(next)), "mouse reopen changed row geometry");
+        motion(FINGER, MotionEvent.ACTION_DOWN, nextBounds.centerX(), nextBounds.top + 1);
+        motion(FINGER, MotionEvent.ACTION_UP, nextBounds.centerX(), nextBounds.top + 1);
+        await(() -> findOnMain(decor, "Activations: 1") != null && findOnMain(decor, "Night Bus") != null,
+            "finger still activates from the 48 dp row edge");
+        await(() -> !rowReady(findOnMain(decor, "Next track")) && trigger.isShown() && trigger.getAlpha() == 1f,
+            "menu closes after selection");
+        settle(new Rect(0, 360, 440, 520));
+        require(body.equals(body(trigger)) && target.equals(measured(trigger)), "release did not restore trigger geometry");
+        require(onMain(decor::getWidth) == 440, "input changed the window width");
+        image("selected-once");
+        AccessibilityNodeInfo selected = getUiAutomation().getRootInActiveWindow();
+        require(selected != null && accessibleLabel(selected, "Track options")
+            && accessibleLabel(selected, "Night Bus") && accessibleLabel(selected, "Activations: 1"),
+            "selection restores the trigger, changed track and count to the accessibility tree");
+    }
+
+    private static boolean rowReady(View row) {
+        return row != null && row.isShown() && row.getParent() instanceof ViewGroup
+            && ((ViewGroup) row.getParent()).getDescendantFocusability() != ViewGroup.FOCUS_BLOCK_DESCENDANTS;
+    }
+
+    private static Rect sample(Rect area) {
+        return new Rect(area.left + 8, area.top + 10, area.left + 33, area.bottom - 10);
+    }
+
+    private static int changed(Bitmap first, Bitmap second, Rect sample) {
+        int count = 0;
+        for (int y = sample.top; y < sample.bottom; y++) {
+            for (int x = sample.left; x < sample.right; x++) {
+                if (first.getPixel(x, y) != second.getPixel(x, y)) count++;
+            }
+        }
+        return count;
+    }
+
+    private Bitmap image(String name) throws Exception {
+        SystemClock.sleep(120);
+        Bitmap bitmap = screen();
+        File out = new File(getTargetContext().getFilesDir(), "track-input");
+        require(out.isDirectory() || out.mkdir(), "create screenshot directory");
+        try (FileOutputStream stream = new FileOutputStream(new File(out, name + ".png"))) {
+            require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream), "save " + name);
+        }
+        AccessibilityNodeInfo root = getUiAutomation().getRootInActiveWindow();
+        require(root != null && getTargetContext().getPackageName().contentEquals(root.getPackageName()),
+            "capture the actual accessibility tree");
+        try (FileOutputStream stream = new FileOutputStream(new File(out, name + ".xml"))) {
+            XmlSerializer xml = Xml.newSerializer();
+            xml.setOutput(stream, "UTF-8");
+            xml.startDocument("UTF-8", true);
+            accessible(xml, root);
+            xml.endDocument();
+        }
+        return bitmap;
+    }
+
+    private Bitmap screen() {
+        Bitmap bitmap = getUiAutomation().takeScreenshot();
+        require(bitmap != null && bitmap.getWidth() == 440 && bitmap.getHeight() == 800, "reference screenshot size");
+        return bitmap;
+    }
+
+    private void settle(Rect region) {
+        Bitmap before = screen();
+        for (int attempt = 0; attempt < 12; attempt++) {
+            SystemClock.sleep(120);
+            Bitmap after = screen();
+            int delta = changed(before, after, region);
+            before.recycle();
+            before = after;
+            if (delta == 0) {
+                before.recycle();
+                return;
+            }
+        }
+        before.recycle();
+        throw new AssertionError("menu did not settle before testing row hover");
+    }
+
+    private static void accessible(XmlSerializer xml, AccessibilityNodeInfo node) throws Exception {
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        xml.startTag(null, "node");
+        xml.attribute(null, "class", String.valueOf(node.getClassName()));
+        xml.attribute(null, "text", String.valueOf(node.getText()));
+        xml.attribute(null, "content-desc", String.valueOf(node.getContentDescription()));
+        xml.attribute(null, "bounds", bounds.toShortString());
+        xml.attribute(null, "clickable", Boolean.toString(node.isClickable()));
+        xml.attribute(null, "enabled", Boolean.toString(node.isEnabled()));
+        xml.attribute(null, "focusable", Boolean.toString(node.isFocusable()));
+        xml.attribute(null, "focused", Boolean.toString(node.isFocused()));
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) accessible(xml, child);
+        }
+        xml.endTag(null, "node");
+    }
+
+    private static boolean accessibleLabel(AccessibilityNodeInfo root, String text) {
+        return root.findAccessibilityNodeInfosByText(text).stream()
+            .anyMatch(node -> node.isVisibleToUser() && node.getText() != null && text.contentEquals(node.getText()));
+    }
+
+    private void observe(View view, String name) {
+        runOnMainSync(() -> {
+            view.setOnHoverListener((ignored, event) -> {
+                record(name + ":hover", event);
+                return false;
+            });
+            view.setOnTouchListener((ignored, event) -> {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) record(name + ":down", event);
+                return false;
+            });
+            view.setOnKeyListener((ignored, code, event) -> {
+                delivered.add(name + ":key:" + event.getSource() + ":" + code + ":" + event.getAction());
+                return false;
+            });
+        });
+    }
+
+    private void record(String name, MotionEvent event) {
+        delivered.add(name + ":" + event.getSource() + ":" + event.getToolType(0)
+            + ":" + MotionEvent.actionToString(event.getActionMasked()));
+    }
+
+    private boolean hasDelivery(String label, int source, int tool) {
+        return delivered.stream().anyMatch(event -> event.startsWith(label + ":" + source + ":" + tool + ":"));
+    }
+
+    private void expectDelivery(String label, int source, int tool) {
+        require(onMain(() -> hasDelivery(label, source, tool)), "actual source/tool for " + label);
+    }
+
+    private Rect measured(View view) {
+        return onMain(() -> {
+            int[] xy = new int[2];
+            view.getLocationOnScreen(xy);
+            return new Rect(xy[0], xy[1], xy[0] + view.getWidth(), xy[1] + view.getHeight());
+        });
+    }
+
+    private Rect body(VireButton button) {
+        return onMain(() -> {
+            int[] xy = new int[2];
+            button.getLocationOnScreen(xy);
+            Rect body = new Rect();
+            button.copyBodyBounds(body);
+            body.offset(xy[0], xy[1]);
+            return body;
+        });
+    }
+
+    private View find(String text) {
+        return onMain(() -> findOnMain(decor, text));
+    }
+
+    private static View findOnMain(View root, String text) {
+        if (root instanceof TextView && text.contentEquals(((TextView) root).getText())) return root;
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findOnMain(group.getChildAt(i), text);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private <T> T onMain(Supplier<T> read) {
+        AtomicReference<T> result = new AtomicReference<>();
+        runOnMainSync(() -> result.set(read.get()));
+        return result.get();
+    }
+
+    private void await(Supplier<Boolean> assertion, String name) {
+        long deadline = SystemClock.uptimeMillis() + 3000;
+        do {
+            if (onMain(assertion)) return;
+            SystemClock.sleep(35);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError(name);
+    }
+
+    private void key(int code) {
+        long time = SystemClock.uptimeMillis();
+        keyEvent(time, KeyEvent.ACTION_DOWN, code, 0);
+        keyEvent(time, KeyEvent.ACTION_UP, code, 0);
+    }
+
+    private void keyEvent(long time, int action, int code, int flags) {
+        require(getUiAutomation().injectInputEvent(new KeyEvent(time, SystemClock.uptimeMillis(), action, code,
+            0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD), true), "inject key " + code);
+    }
+
+    private void move(int source, float x, float y) {
+        motion(source, MotionEvent.ACTION_HOVER_MOVE, x, y);
+    }
+
+    private void motion(int source, int action, float x, float y) {
+        MotionEvent event = motionEvent(source, action, x, y);
+        try {
+            require(getUiAutomation().injectInputEvent(event, true), "inject " + MotionEvent.actionToString(action));
+        } finally {
+            event.recycle();
+        }
+    }
+
+    private MotionEvent motionEvent(int source, int action, float x, float y) {
+        long now = SystemClock.uptimeMillis();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_HOVER_MOVE) downTime = now;
+        MotionEvent.PointerProperties properties = new MotionEvent.PointerProperties();
+        properties.id = 0;
+        properties.toolType = source == MOUSE ? MotionEvent.TOOL_TYPE_MOUSE : MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
+        coords.x = x;
+        coords.y = y;
+        coords.pressure = action == MotionEvent.ACTION_DOWN ? 1 : 0;
+        int button = source == MOUSE && action == MotionEvent.ACTION_DOWN ? MotionEvent.BUTTON_PRIMARY : 0;
+        return MotionEvent.obtain(downTime, now, action, 1, new MotionEvent.PointerProperties[]{properties},
+            new MotionEvent.PointerCoords[]{coords}, 0, button, 1f, 1f, 0, 0, source, 0);
+    }
+
+    private static void require(boolean passed, String label) {
+        if (!passed) throw new AssertionError(label);
+    }
+}

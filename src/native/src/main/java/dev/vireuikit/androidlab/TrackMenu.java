@@ -14,7 +14,6 @@ import android.graphics.Shader;
 import android.text.Layout;
 import android.text.TextUtils;
 import android.util.Log;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.Choreographer;
 import android.view.KeyEvent;
@@ -40,7 +39,7 @@ final class TrackMenu {
     private final View lens;
     private final FrameLayout overlay;
     private final LinearLayout panel;
-    private final Button next;
+    private final TrackMenuRow next;
     private final View plainSurface;
     private final RuntimeShader shader;
     private final ButtonLensWidths optics;
@@ -52,6 +51,7 @@ final class TrackMenu {
     private final int backgroundImportance;
     private final int backgroundFocus;
     private boolean open;
+    private boolean keyboardFocusVisible;
     private boolean carrying;
     private boolean ready;
     private final boolean traceMotion;
@@ -207,8 +207,8 @@ final class TrackMenu {
         return Math.max(start + margin, Math.min(position, end - margin - size)) - position;
     }
 
-    private Button item(Activity activity, int name) {
-        Button item = new Button(activity);
+    private TrackMenuRow item(Activity activity, int name) {
+        TrackMenuRow item = new TrackMenuRow(activity);
         item.setText(name);
         item.setAllCaps(false);
         item.setSingleLine();
@@ -216,9 +216,6 @@ final class TrackMenu {
         item.setLetterSpacing(0);
         item.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         item.setStateListAnimator(null);
-        TypedValue ripple = new TypedValue();
-        activity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
-        item.setBackgroundResource(ripple.resourceId);
         item.setPaddingRelative(dp(TrackMenuModel.MENU_LABEL_PAD_DP), 0,
             dp(TrackMenuModel.MENU_TRAILING_DP), 0);
         return item;
@@ -301,6 +298,11 @@ final class TrackMenu {
         return open;
     }
 
+    void setKeyboardFocusVisible(boolean visible) {
+        keyboardFocusVisible = visible;
+        next.setKeyboardFocusVisible(visible);
+    }
+
     boolean isCarrying() {
         return carrying;
     }
@@ -342,7 +344,7 @@ final class TrackMenu {
         trigger.setAlpha(1f);
         trigger.setRenderEffect(null);
         lens.setClipBounds(null);
-        if (!trigger.isInTouchMode()) trigger.requestFocus();
+        if (keyboardFocusVisible && !trigger.isInTouchMode()) trigger.requestFocus();
         root.invalidate();
     }
 
@@ -415,7 +417,8 @@ final class TrackMenu {
         panel.setImportantForAccessibility(ready ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         panel.setDescendantFocusability(ready ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        if (ready && !panel.isInTouchMode()) next.requestFocus();
+        if (!ready) next.clearHover();
+        if (ready && keyboardFocusVisible && !panel.isInTouchMode()) next.requestFocus();
     }
 
     private boolean bindLens() {
