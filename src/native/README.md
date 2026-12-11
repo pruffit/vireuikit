@@ -158,10 +158,24 @@ label. Append `--ez edgeMenu true` to the launch command to see the second case.
 This lab covers viewports with room for both full-height rows and the panel
 insets. Scrolling in a shorter viewport remains outside this slice.
 
-Menu growth, full keyboard navigation, continuous spring
-and material transitions, finger pull, text-button defocus, other tiers and
+Full keyboard navigation, finger pull, other tiers and
 accessibility modes, optical parity, and physical-device release frame measurements remain in
 [#24](https://github.com/pruffit/vireuikit/issues/24).
+
+### Track menu motion
+
+The trigger hands its painted body to the menu's existing AGSL lens. The
+body gathers into a drop, grows from the placement anchor, then returns
+along the same path. Touch the trigger again during closing to reverse the
+spring. When Android's animator duration scale is zero, the menu opens and
+closes directly at the endpoints.
+
+On the reference AVD, `npm run check:menu-motion` records this sequence,
+verifies actual Android frame geometry against the shared spring and menu
+model, checks single selection and system reduced motion, and restores the
+starting animation scale. Video, frame logs and accessibility XML are saved
+in `build/menu-motion-check/`. This is a debug behavioral and visual check.
+The release timing driver opens the menu directly to measure the settled scene.
 
 The [static platform parity gate](parity/README.md) compares the native text button,
 icon button and open menu with the published web atoms. It writes one side-by-side

@@ -13,12 +13,17 @@ final class TrackMenuPlacement {
     }
 
     private static int axis(int start, int end, int size, int viewport, int margin) {
+        int preferred = pinsStart(start, end, size, viewport, margin) ? start : end - size;
+        int max = viewport - margin - size;
+        return Math.min(Math.max(preferred, margin), Math.max(margin, max));
+    }
+
+    static boolean pinsStart(int start, int end, int size, int viewport, int margin) {
         boolean nearStart = start + end <= viewport;
         int preferred = nearStart ? start : end - size;
         int other = nearStart ? end - size : start;
         int max = viewport - margin - size;
-        if (!fits(preferred, margin, max) && fits(other, margin, max)) preferred = other;
-        return Math.min(Math.max(preferred, margin), Math.max(margin, max));
+        return !fits(preferred, margin, max) && fits(other, margin, max) ? !nearStart : nearStart;
     }
 
     private static boolean fits(int value, int min, int max) {

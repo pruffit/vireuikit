@@ -110,7 +110,7 @@ public final class GlassButtonActivity extends Activity {
         if (menu != null && getIntent().getBooleanExtra("measureMenu", false)) {
             root.postDelayed(() -> {
                 if (!hasWindowFocus() || isFinishing()) return;
-                menu.open();
+                menu.openImmediately();
                 boolean everyVsync = getIntent().getBooleanExtra("measureEveryVsync", false);
                 new MenuFrameRun(Objects.requireNonNull(tracks), enabled, everyVsync).start();
             }, 500);
@@ -220,13 +220,14 @@ public final class GlassButtonActivity extends Activity {
         }
     }
 
-    private static void bindLens(FrameLayout root, VireButton action, View glass,
+    private void bindLens(FrameLayout root, VireButton action, View glass,
                                  LensState rest, LensState held, float density) {
         Rect bounds = new Rect();
         Rect previous = new Rect();
         int[] previousScene = new int[3];
         root.getViewTreeObserver().addOnPreDrawListener(() -> {
-            if (glass.getVisibility() != View.VISIBLE || action.getVisibility() != View.VISIBLE) {
+            if (glass.getVisibility() != View.VISIBLE || action.getVisibility() != View.VISIBLE ||
+                (menu != null && menu.isCarrying())) {
                 previous.setEmpty();
                 return true;
             }
@@ -268,6 +269,7 @@ public final class GlassButtonActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (menu != null && menu.handleRetractingKey(event)) return true;
         if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && menu != null && menu.isOpen()) {
             if (event.getAction() == KeyEvent.ACTION_UP) menu.close();
             return true;
@@ -277,7 +279,7 @@ public final class GlassButtonActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (menu != null) menu.close();
+        if (menu != null) menu.dispose();
         super.onDestroy();
     }
 

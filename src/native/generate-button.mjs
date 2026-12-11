@@ -12,7 +12,8 @@ const { outputFiles } = await build({
   write: false,
 });
 const source = Buffer.from(outputFiles[0].contents).toString('base64');
-const { metrics, buttonLens, iconLens, menuLens, WIDTH_BREAKPOINTS } = await import('data:text/javascript;base64,' + source);
+const { metrics, buttonLens, iconLens, menuLens, WIDTH_BREAKPOINTS, DEFAULT_GROWTH_TIMING } =
+  await import('data:text/javascript;base64,' + source);
 const entries = Object.entries(metrics);
 function writeModel(packageName, className, values) {
   const fields = values.map(([name, value]) =>
@@ -26,6 +27,10 @@ writeModel('dev.vireuikit.controls', 'TouchButtonModel', entries.filter(([name])
 writeModel('dev.vireuikit.androidlab', 'TrackMenuModel', entries.filter(([name]) => name.startsWith('MENU_')));
 writeModel('dev.vireuikit.androidlab', 'WindowWidthBreakpoints',
   Object.entries(WIDTH_BREAKPOINTS).map(([name, value]) => [name.toUpperCase(), value]));
+writeModel('dev.vireuikit.androidlab', 'MenuMotionModel',
+  Object.entries(DEFAULT_GROWTH_TIMING).map(([name, value]) => [
+    name.replace(/[A-Z]/g, letter => '_' + letter).toUpperCase(), value,
+  ]));
 const assets = process.argv[3];
 mkdirSync(assets, { recursive: true });
 writeFileSync(join(assets, 'button-lens.json'), JSON.stringify(buttonLens));

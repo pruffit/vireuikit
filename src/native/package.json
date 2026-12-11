@@ -9,6 +9,7 @@
     "check:track-glass": "node check-track-glass.mjs",
     "check:icon-glass": "node check-track-glass.mjs --icon",
     "check:track-menu": "node check-track-menu.mjs",
+    "check:menu-motion": "node check-menu-motion.mjs",
     "check:window-width": "node check-track-menu.mjs --adaptive",
     "check:menu-input": "node check-track-menu.mjs --input",
     "check:fold-menu": "node check-track-menu.mjs --fold",

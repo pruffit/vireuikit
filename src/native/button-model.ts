@@ -3,8 +3,10 @@ import { pressResponse } from '../kit/response';
 import { ICON_DISABLED_INK_OPACITY, ICON_PRESS_INK_LOSS } from '../kit/icon-ink';
 import { atomMaterial, ATOM_AT_REST } from '../kit/atom';
 import { menuMaterial } from '../kit/menu';
+export { DEFAULT_GROWTH_TIMING } from '../kit/morph';
 export { WIDTH_BREAKPOINTS } from '../kit/adaptive/classes';
-import { debugIndex, resolveOptics, toLensProps, VIREGLASS_CONTROL_MATERIAL } from 'vireglass';
+import { circleGeometry, debugIndex, MAX_BEVEL_FRACTION, resolveOptics, RIM_FRACTION, sizeGain, toLensProps,
+  VIREGLASS_CONTROL_MATERIAL } from 'vireglass';
 
 const input = { touch: true };
 const size = BUTTON_SIZES[defaultSize(input)];
@@ -96,6 +98,31 @@ function lensFor(kind: 'button' | 'iconButton', pressed: 0 | 1) {
 export const buttonLens = { rest: lensFor('button', 0), held: lensFor('button', 1) };
 export const iconLens = { rest: lensFor('iconButton', 0), held: lensFor('iconButton', 1) };
 const menuOptics = resolveOptics(menuMaterial(material, 0));
-export const menuLens = widthProfile((width, density) => toLensProps(menuOptics, {
+const settledMenuLens = widthProfile((width, density) => toLensProps(menuOptics, {
   width, height: menuHeight, cornerRadius: menu.radius,
 }, density), 1, 1024);
+const motionMaterial = Array.from({ length: 11 }, (_, i) => {
+  const optics = resolveOptics(menuMaterial(material, i / 10));
+  const geometry = circleGeometry(64);
+  const channel = projectedChannel(toLensProps(optics, geometry, 1), toLensProps(optics, geometry, 2),
+    ['u_halfSize', 'u_corner', ...geometryUniforms]);
+  return { ...channel, bevel: optics.bevelDp, thickness: optics.thicknessDp };
+});
+const varying = Object.keys(motionMaterial[0].uniforms).filter(name =>
+  motionMaterial.slice(1).some(frame => frame.uniforms[name].some((value, i) =>
+    value !== motionMaterial[0].uniforms[name][i])));
+export const menuLens = {
+  ...settledMenuLens,
+  motion: {
+    sizeGains: Array.from({ length: 1024 }, (_, i) => sizeGain(circleGeometry(2 * (i + 1)))),
+    maxBevelFraction: MAX_BEVEL_FRACTION,
+    rimFraction: RIM_FRACTION,
+    channels: varying,
+    pixelChannels: varying.map(name => motionMaterial[0].pixelUniforms.includes(name)),
+    materials: motionMaterial.map(frame => ({
+      bevel: frame.bevel,
+      thickness: frame.thickness,
+      values: varying.map(name => frame.uniforms[name]),
+    })),
+  },
+};

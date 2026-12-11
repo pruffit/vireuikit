@@ -97,6 +97,14 @@ public class VireButton extends Button {
         invalidate();
     }
 
+    private boolean menuCarried;
+
+    public void setMenuCarried(boolean carried) {
+        if (menuCarried == carried) return;
+        menuCarried = carried;
+        invalidate();
+    }
+
     private final class Capsule extends Drawable {
         private final GradientDrawable fill = new GradientDrawable();
         private final GradientDrawable outline = new GradientDrawable();
@@ -110,7 +118,7 @@ public class VireButton extends Button {
             float corner = dp(radius) * scale;
             int ink = getTextColors().getColorForState(ENABLED_STATE, getCurrentTextColor());
 
-            if (plainBodyVisible) {
+            if (plainBodyVisible && !menuCarried) {
                 fill.setBounds(body);
                 fill.setCornerRadius(corner);
                 int opacity = Math.round(Color.alpha(ink) * (pressed ? 0.24f : 0.10f));
@@ -118,7 +126,7 @@ public class VireButton extends Button {
                 fill.draw(canvas);
             }
 
-            if (isEnabled() && isFocused() && !isInTouchMode()) {
+            if (!menuCarried && isEnabled() && isFocused() && !isInTouchMode()) {
                 int inset = Math.round(dp(FOCUS_INSET_DP));
                 outline.setBounds(body.left - inset, body.top - inset, body.right + inset, body.bottom + inset);
                 outline.setCornerRadius(corner + inset);
