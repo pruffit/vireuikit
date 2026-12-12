@@ -34,17 +34,21 @@ public final class TrackInputTest extends Instrumentation {
     private Activity activity;
     private View decor;
     private long downTime;
+    private boolean checkMenuRestore;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        checkMenuRestore = args != null && "true".equals(args.getString("menuRestore"));
         start();
     }
 
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
-            exercise();
-            result.putString("stream", "\ntrack input PASS\nDelivered events: " + delivered
+            if (checkMenuRestore) exerciseMenuRestoreIntent();
+            else exercise();
+            result.putString("stream", checkMenuRestore ? "\nmenu restore intent PASS\n"
+                : "\ntrack input PASS\nDelivered events: " + delivered
                 + "\nFinger HOVER_MOVE is a separate View dispatch replay.\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable problem) {
@@ -52,6 +56,38 @@ public final class TrackInputTest extends Instrumentation {
                 + "\nDelivered events: " + delivered + "\n");
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private void exerciseMenuRestoreIntent() throws Exception {
+        Intent scene = new Intent(Intent.ACTION_MAIN).setClass(getTargetContext(), GlassButtonActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("trackBackdrop", true).putExtra("trackMenu", true);
+        activity = startActivitySync(scene);
+        decor = activity.getWindow().getDecorView();
+        await(() -> decor.hasWindowFocus() && decor.getWidth() > 0, "laid out track scene");
+        key(KeyEvent.KEYCODE_TAB);
+        Bundle[] captured = onMain(() -> {
+            View trigger = findOnMain(decor, "Track options");
+            boolean keyboard = trigger != null && !decor.isInTouchMode();
+            boolean clicked = keyboard && trigger.performClick();
+            boolean ready = rowReady(findOnMain(decor, "Next track"));
+            Bundle opening = new Bundle();
+            callActivityOnSaveInstanceState(activity, opening);
+            opening.putBoolean("started", clicked && !ready);
+            opening.putFloat("animatorScale", android.animation.ValueAnimator.getDurationScale());
+
+            long now = SystemClock.uptimeMillis();
+            activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE,
+                0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD));
+            Bundle closing = new Bundle();
+            callActivityOnSaveInstanceState(activity, closing);
+            return new Bundle[] {opening, closing};
+        });
+        require(captured[0].getBoolean("started"), "the menu is still opening: " + captured[0]);
+        require(captured[0].getBoolean("menuOpen") && captured[0].getBoolean("itemFocused"),
+            "saved opening must retain keyboard focus intent");
+        require(!captured[1].getBoolean("menuOpen") && captured[1].getBoolean("triggerFocused"),
+            "saved closing must stay closed and restore trigger intent");
     }
 
     private void exercise() throws Exception {

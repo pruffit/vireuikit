@@ -248,9 +248,14 @@ On the reference AVD, Android hides the activity when switching to the cover
 display. The check brings that same activity back to the foreground.
 
 The lab uses AndroidX WindowManager's actual fold bounds. In half-open
-posture, the trigger and settled menu use a single segment. This run covers
-the vertical book fold and cover-screen reentry. Horizontal tabletop and
-activity recreation are separate checks.
+posture, the trigger and settled menu use a single segment. The fold check
+covers the vertical book fold and cover-screen reentry. On the same AVD,
+`npm run check:fold-restore` rotates an open menu between book and tabletop,
+checks Activity recreation, track, Glass and keyboard focus, and restores
+the initial display settings. Data is saved in `build/fold-menu-rotation-check/`.
+With the system animator scale enabled and the debug test APK installed,
+`adb shell am instrument -w -e menuRestore true dev.vireuikit.androidlab.test/dev.vireuikit.androidlab.TrackInputTest`
+also checks the saved keyboard focus intent before opening and closing settle.
 
 ### Release menu frame timing
 

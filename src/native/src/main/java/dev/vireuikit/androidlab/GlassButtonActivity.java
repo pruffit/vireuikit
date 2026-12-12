@@ -39,12 +39,19 @@ public final class GlassButtonActivity extends Activity {
     private int activations;
     private TrackMenu menu;
     private VireButton action;
+    private TrackBackdrop trackState;
+    private CheckBox glassToggle;
+    private Bundle pendingPlacement;
+    private boolean layoutReady;
+    private boolean foldReported;
+    private boolean keyboardFocusVisible;
     private WindowInfoTrackerCallbackAdapter windowInfo;
     private final Consumer<WindowLayoutInfo> foldChanged = this::applyFold;
 
     @Override
     public void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) activations = state.getInt("activations");
         float density = getResources().getDisplayMetrics().density;
         boolean reverseStripes = getIntent().getBooleanExtra("reverseStripes", false);
         boolean trackBackdrop = getIntent().getBooleanExtra("trackBackdrop", false);
@@ -56,6 +63,8 @@ public final class GlassButtonActivity extends Activity {
         FrameLayout scene = trackMenu ? new FrameLayout(this) : root;
         if (scene != root) root.addView(scene, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         TrackBackdrop tracks = trackBackdrop ? new TrackBackdrop(this) : null;
+        trackState = tracks;
+        if (tracks != null && state != null) tracks.select(state.getBoolean("secondTrack"));
         View source = tracks != null ? tracks : new StripeView(this, reverseStripes);
         scene.addView(source, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         View glass = tracks != null ? tracks.replayView() : new StripeView(this, reverseStripes);
@@ -88,6 +97,7 @@ public final class GlassButtonActivity extends Activity {
         scene.addView(count, counter);
 
         CheckBox toggle = new CheckBox(this);
+        glassToggle = toggle;
         toggle.setText(R.string.glass_toggle);
         toggle.setBackgroundColor(PAPER);
         FrameLayout.LayoutParams control = wrap(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -109,12 +119,14 @@ public final class GlassButtonActivity extends Activity {
         } else {
             action.setOnClickListener(view -> advance.run());
         }
-        boolean enabled = backdropOnly || getIntent().getBooleanExtra("glass", false);
+        boolean startWithGlass = backdropOnly || getIntent().getBooleanExtra("glass", false);
+        boolean enabled = state == null ? startWithGlass : state.getBoolean("glass", startWithGlass);
         toggle.setChecked(enabled);
         showGlass(action, glass, tracks, enabled, rawBackdrop);
         toggle.setOnCheckedChangeListener((view, checked) -> showGlass(action, glass, tracks, checked, rawBackdrop));
         setContentView(root);
-        if (menu != null && getIntent().getBooleanExtra("measureMenu", false)) {
+        if (state != null) restoreFocusAndMenu(root, state);
+        if (state == null && menu != null && getIntent().getBooleanExtra("measureMenu", false)) {
             root.postDelayed(() -> {
                 if (!hasWindowFocus() || isFinishing()) return;
                 menu.openImmediately();
@@ -122,6 +134,49 @@ public final class GlassButtonActivity extends Activity {
                 new MenuFrameRun(Objects.requireNonNull(tracks), enabled, everyVsync).start();
             }, 500);
         }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("activations", activations);
+        out.putBoolean("secondTrack", trackState != null && trackState.selectedSecondTrack());
+        out.putBoolean("glass", glassToggle.isChecked());
+        out.putBoolean("keyboardFocusVisible", keyboardFocusVisible);
+        out.putBoolean("triggerFocused", pendingPlacement != null
+            ? pendingPlacement.getBoolean("triggerFocused")
+            : action.hasFocus() || (menu != null && menu.shouldRestoreTriggerFocus()));
+        out.putBoolean("menuOpen", pendingPlacement != null
+            ? pendingPlacement.getBoolean("menuOpen") : menu != null && menu.isOpen());
+        out.putBoolean("itemFocused", pendingPlacement != null
+            ? pendingPlacement.getBoolean("itemFocused") : menu != null && menu.shouldRestoreItemFocus());
+    }
+
+    private void restoreFocusAndMenu(FrameLayout root, Bundle state) {
+        pendingPlacement = state;
+        setKeyboardFocusVisible(state.getBoolean("keyboardFocusVisible"));
+        root.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View view, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                if (right == left || bottom == top) return;
+                root.removeOnLayoutChangeListener(this);
+                layoutReady = true;
+                restorePlacementWhenReady();
+            }
+        });
+    }
+
+    private void restorePlacementWhenReady() {
+        if (pendingPlacement == null || !layoutReady) return;
+        if (menu != null && pendingPlacement.getBoolean("menuOpen")) {
+            // Wait for this window's actual feature report, including an empty fold list.
+            if (!foldReported) return;
+            menu.restoreOpen(pendingPlacement.getBoolean("itemFocused"));
+        } else if (pendingPlacement.getBoolean("triggerFocused") && keyboardFocusVisible) {
+            action.requestFocus();
+        }
+        pendingPlacement = null;
     }
 
     @Override
@@ -145,11 +200,15 @@ public final class GlassButtonActivity extends Activity {
                     " occlusion=" + feature.getOcclusionType() + " fold=" + fold.left + "," + fold.top + "," +
                     fold.width() + "," + fold.height());
                 menu.setFold(feature);
+                foldReported = true;
+                restorePlacementWhenReady();
                 return;
             }
         }
         Log.d("TrackMenuPosture", "state=NO_FOLD");
         menu.setFold(null);
+        foldReported = true;
+        restorePlacementWhenReady();
     }
 
     private final class MenuFrameRun implements Choreographer.VsyncCallback {
@@ -295,6 +354,7 @@ public final class GlassButtonActivity extends Activity {
     }
 
     private void setKeyboardFocusVisible(boolean visible) {
+        keyboardFocusVisible = visible;
         if (action != null) action.setKeyboardFocusVisible(visible);
         if (menu != null) menu.setKeyboardFocusVisible(visible);
     }

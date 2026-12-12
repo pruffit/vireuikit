@@ -89,7 +89,16 @@ final class TrackBackdrop extends FrameLayout {
     }
 
     void advance() {
-        nextTrack = !nextTrack;
+        select(!nextTrack);
+    }
+
+    boolean selectedSecondTrack() {
+        return nextTrack;
+    }
+
+    void select(boolean secondTrack) {
+        if (nextTrack == secondTrack) return;
+        nextTrack = secondTrack;
         showTrack();
     }
 

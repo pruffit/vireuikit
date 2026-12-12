@@ -13,6 +13,7 @@
     "check:window-width": "node check-track-menu.mjs --adaptive",
     "check:menu-input": "node check-track-menu.mjs --input",
     "check:fold-menu": "node check-track-menu.mjs --fold",
+    "check:fold-restore": "node check-track-menu.mjs --fold-rotate",
     "capture:platform-parity": "node parity/capture-android.mjs ../..",
     "check:platform-parity": "node parity/check-platform-parity.mjs ../.."
   },

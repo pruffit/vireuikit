@@ -54,6 +54,7 @@ final class TrackMenu {
     private boolean keyboardFocusVisible;
     private boolean carrying;
     private boolean ready;
+    private Boolean restoredItemFocus;
     private final boolean traceMotion;
     private final MenuMotion motion = new MenuMotion();
     private final Choreographer.FrameCallback animate = this::tick;
@@ -276,6 +277,20 @@ final class TrackMenu {
         open(true);
     }
 
+    void restoreOpen(boolean itemFocused) {
+        if (open) return;
+        restoredItemFocus = itemFocused;
+        openImmediately();
+    }
+
+    boolean shouldRestoreItemFocus() {
+        return next.hasFocus() || (open && !ready && keyboardFocusVisible && !panel.isInTouchMode());
+    }
+
+    boolean shouldRestoreTriggerFocus() {
+        return carrying && !open && keyboardFocusVisible && !trigger.isInTouchMode();
+    }
+
     private void open(boolean instant) {
         if (open) return;
         open = true;
@@ -418,7 +433,11 @@ final class TrackMenu {
             : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         panel.setDescendantFocusability(ready ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         if (!ready) next.clearHover();
-        if (ready && keyboardFocusVisible && !panel.isInTouchMode()) next.requestFocus();
+        if (ready) {
+            boolean moveFocus = restoredItemFocus != null ? restoredItemFocus : keyboardFocusVisible;
+            restoredItemFocus = null;
+            if (moveFocus && !panel.isInTouchMode()) next.requestFocus();
+        }
     }
 
     private boolean bindLens() {

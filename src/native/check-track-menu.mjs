@@ -9,8 +9,9 @@ import { PNG } from 'pngjs';
 const app = 'dev.vireuikit.androidlab';
 const adaptive = process.argv.includes('--adaptive');
 const input = process.argv.includes('--input');
-const fold = process.argv.includes('--fold');
-const evidence = fold ? 'build/fold-menu-check' : input ? 'build/menu-input-check' :
+const foldRotation = process.argv.includes('--fold-rotate');
+const fold = process.argv.includes('--fold') || foldRotation;
+const evidence = foldRotation ? 'build/fold-menu-rotation-check' : fold ? 'build/fold-menu-check' : input ? 'build/menu-input-check' :
   adaptive ? 'build/window-width-check' : 'build/track-menu-check';
 const dumpPath = '/data/local/tmp/vireuikit-track-menu.xml';
 const adb = (...args) => execFileSync('adb', args, { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
@@ -365,8 +366,16 @@ async function foldRoundTrip() {
     .match(/^hinge-angle0 = (\d+(?:\.\d+)?)\s*$/m)?.[1];
   const initialAngle = readHingeAngle();
   assert(initialAngle, 'No hinge sensor available');
+  const rotationMode = shell('wm', 'user-rotation').trim();
+  const rotation = shell('settings', 'get', 'system', 'user_rotation').trim();
+  const autoRotate = shell('settings', 'get', 'system', 'accelerometer_rotation').trim();
+  if (foldRotation) {
+    assert.match(rotationMode, /^(free|lock \d)$/);
+    writeFileSync(evidence + '/original-rotation.json', JSON.stringify({ rotationMode, rotation, autoRotate }) + '\n');
+  }
   writeFileSync(evidence + '/original-hinge.txt', initialAngle + '\n');
   try {
+    if (foldRotation) shell('wm', 'user-rotation', 'lock', '0');
     await angle(180, 'OPENED');
     shell('input', 'keyevent', 'KEYCODE_WAKEUP');
     shell('wm', 'dismiss-keyguard');
@@ -374,14 +383,21 @@ async function foldRoundTrip() {
     tap(open(closed, 'opening-for-selection').next);
     const advanced = readUi('track-advanced');
     assertClosed(advanced, 1, 'Night Bus');
+    if (foldRotation) {
+      assert.equal(node(advanced, 'Glass').checked, 'true', 'Glass was enabled after launch');
+    }
     focusTrigger(advanced);
     shell('input', 'keyboard', 'keyevent', 'KEYCODE_ENTER');
     let activeRecord;
-    for (const [name, value, state] of [
+    const scenario = foldRotation ? [
+      ['book', 90, 'HALF_OPENED', 0], ['tabletop', 90, 'HALF_OPENED', 1], ['book-return', 90, 'HALF_OPENED', 0],
+    ] : [
       ['open', 180, 'OPENED'], ['book', 90, 'HALF_OPENED'],
       ['folded', 0, 'CLOSED'], ['reopened', 180, 'OPENED'],
-    ]) {
+    ];
+    for (const [name, value, state, intendedRotation] of scenario) {
       const deviceState = await angle(value, state);
+      if (foldRotation) shell('wm', 'user-rotation', 'lock', String(intendedRotation));
       await delay(600);
       const beforeWake = shell('dumpsys', 'activity', 'activities');
       shell('input', 'keyevent', 'KEYCODE_WAKEUP');
@@ -400,9 +416,13 @@ async function foldRoundTrip() {
       assert.equal(resumed, activeRecord, 'The original activity was replaced in ' + name);
       const display = shell('wm', 'size') + shell('wm', 'density');
       const displayDump = shell('dumpsys', 'display');
-      const activeDisplay = displayDump.match(/isActive=true, displayId=0, uniqueId='local:(\d+)'/)?.[1];
+      const active = displayDump.match(/isActive=true, displayId=0, uniqueId='local:(\d+)', physicalPort=\d+, orientation=(\d+)/);
+      const activeDisplay = active?.[1];
       assert(activeDisplay, 'No active physical display for the app');
-      const [width, height] = display.match(/Physical size: (\d+)x(\d+)/).slice(1).map(Number);
+      const actualRotation = Number(active[2]);
+      if (foldRotation) assert.equal(actualRotation, intendedRotation);
+      const physicalSize = display.match(/Physical size: (\d+)x(\d+)/).slice(1).map(Number);
+      const [width, height] = actualRotation % 2 ? physicalSize.toReversed() : physicalSize;
       const density = Number(display.match(/Physical density: (\d+)/)[1]) / 160;
       const pid = shell('pidof', app).trim();
       const log = adb('logcat', '-d', '--pid', pid, '-s', 'TrackMenuGeometry', 'TrackMenuPosture').toString();
@@ -429,9 +449,11 @@ async function foldRoundTrip() {
       const feature = [...log.matchAll(/state=(HALF_OPENED|FLAT|NO_FOLD)(?: orientation=(\w+) occlusion=(\w+) fold=(\S+))?/g)].at(-1)?.slice(1);
       assert(feature, 'Missing AndroidX posture in ' + name);
       let posture = { kind: 'flat' };
-      if (name === 'book') {
-        assert.deepEqual(feature.slice(0, 2), ['HALF_OPENED', 'VERTICAL']);
-        posture = { kind: 'book', fold: { bounds: rect(feature[3]), occluding: feature[2] === 'FULL' } };
+      if (state === 'HALF_OPENED') {
+        const horizontal = name === 'tabletop';
+        assert.deepEqual(feature.slice(0, 2), ['HALF_OPENED', horizontal ? 'HORIZONTAL' : 'VERTICAL']);
+        posture = { kind: horizontal ? 'tabletop' : 'book',
+          fold: { bounds: rect(feature[3]), occluding: feature[2] === 'FULL' } };
       } else {
         assert.notEqual(feature[0], 'HALF_OPENED');
       }
@@ -440,18 +462,38 @@ async function foldRoundTrip() {
       assert.deepEqual(panel, menuPlacement(trigger, { width: naturalWidth, height: naturalHeight }, region,
         { margin: Math.round(8 * density) }).rect);
       assert.deepEqual(opened.panel, [panel.x, panel.y, panel.x + panel.width, panel.y + panel.height]);
-      transitions.push({ name, state, window, density, posture, trigger, panel, region, reentry,
+      transitions.push({ name, state, window, density, posture, trigger, panel, region, reentry, actualRotation,
         activityRecord: resumed, physicalDisplayId: activeDisplay });
     }
-    assert.notEqual(transitions[0].window.width, transitions[2].window.width, 'Folded display did not change');
-    assert.deepEqual(transitions[0].panel, transitions[3].panel);
+    const narrow = transitions[foldRotation ? 1 : 2];
+    assert.notEqual(transitions[0].window.width, narrow.window.width, 'Display geometry did not change');
+    assert.deepEqual(transitions[0].panel, transitions.at(-1).panel);
     shell('input', 'keyboard', 'keyevent', 'KEYCODE_ESCAPE');
     const dismissed = readUi('dismissed');
     assertClosed(dismissed, 1, 'Night Bus');
+    if (foldRotation) {
+      assert.equal(node(dismissed, 'Glass').checked, 'true', 'Glass selection was lost on recreation');
+      const pid = shell('pidof', app).trim();
+      const events = adb('logcat', '-b', 'events', '-d', '--pid', pid, '-s', 'wm_on_create_called', 'wm_on_destroy_called')
+        .toString().split(/\r?\n/).filter(line => line.includes('[' + activeRecord + ',' + component.replace('/.', '.') + ','));
+      writeFileSync(evidence + '/activity-events.txt', events.join('\n') + '\n');
+      assert.deepEqual(events.map(line => line.match(/wm_on_(create|destroy)_called:/)[1]),
+        ['create', 'destroy', 'create', 'destroy', 'create'], 'Expected both rotations to recreate the activity');
+    }
     assert.equal(node(dismissed, 'Track options').focused, 'true');
   } finally {
     assert.match(adb('emu', 'sensor', 'set', 'hinge-angle0', initialAngle).toString(), /OK/);
     assert.equal(Number(readHingeAngle()), Number(initialAngle), 'The hinge angle was not restored');
+    if (foldRotation) {
+      shell('wm', 'user-rotation', ...rotationMode.split(' '));
+      for (const [setting, value] of [['user_rotation', rotation], ['accelerometer_rotation', autoRotate]]) {
+        if (value === 'null') shell('settings', 'delete', 'system', setting);
+        else shell('settings', 'put', 'system', setting, value);
+        assert.equal(shell('settings', 'get', 'system', setting).trim(), value);
+      }
+      assert.equal(shell('wm', 'user-rotation').trim(), rotationMode);
+      writeFileSync(evidence + '/restored-rotation.json', JSON.stringify({ rotationMode, rotation, autoRotate }) + '\n');
+    }
   }
   writeFileSync(evidence + '/geometry.json', JSON.stringify(transitions, null, 2) + '\n');
   console.log('Fold menu: ' + transitions.map(step => step.state + ' ' + step.window.width + '×' + step.window.height).join(' → '));
