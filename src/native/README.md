@@ -157,7 +157,7 @@ label. Append `--ez edgeMenu true` to the launch command to see the second case.
 This lab covers viewports with room for both full-height rows and the panel
 insets. Scrolling in a shorter viewport remains outside this slice.
 
-Full keyboard navigation, finger pull, other tiers and
+Full keyboard navigation, menu-trigger contact deformation, other tiers and
 accessibility modes, optical parity, and physical-device release frame measurements remain in
 [#24](https://github.com/pruffit/vireuikit/issues/24).
 
@@ -204,6 +204,28 @@ The emulator run exercises injected mouse, touchscreen and key events.
 A separate Android View dispatch replay checks that a finger hover event
 does not apply the hover material.
 Physical pointer hot-plug and changes of the primary pointer remain open.
+
+### Finger contact on the glass actions
+
+The glass Play button and Next track icon use VireGlass's contact model
+for an off-center finger press, a drag and the return to rest. The AGSL
+lens receives the contact location, signed pull and wave. The kit's
+ordinary press response keeps its size and its fixed native hit target.
+The menu's carried trigger has its own motion path.
+
+With the debug app and instrumentation APK installed as above, run:
+
+```powershell
+adb -s emulator-5568 shell am instrument -w -e mode finger-icon dev.vireuikit.androidlab.test/dev.vireuikit.androidlab.TrackInputTest
+adb -s emulator-5568 shell am instrument -w -e mode finger-text dev.vireuikit.androidlab.test/dev.vireuikit.androidlab.TrackInputTest
+```
+
+Look for `finger-icon PASS` and `finger-text PASS`. These cases compare
+ordinary mouse press with off-center finger contact, check signed pull
+against the native shader trace, and compare opposite contact points and
+pull directions at the same hit geometry. Cancel restores the original
+pixels. A separate tap activates once. Screenshots and accessibility XML
+use each mode's prefix under `files/track-input/`.
 
 The [static platform parity gate](parity/README.md) compares the native text button,
 icon button and open menu with the published web atoms. It writes one side-by-side

@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.util.Xml;
 import android.view.InputDevice;
@@ -20,10 +21,15 @@ import android.widget.TextView;
 import dev.vireuikit.controls.VireButton;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.xmlpull.v1.XmlSerializer;
 
 /** Uses Android InputDispatcher, and records the source and tool delivered to the kit views. */
@@ -34,22 +40,30 @@ public final class TrackInputTest extends Instrumentation {
     private Activity activity;
     private View decor;
     private long downTime;
-    private boolean checkMenuRestore;
+    private String mode;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
-        checkMenuRestore = args != null && "true".equals(args.getString("menuRestore"));
+        mode = args == null ? "pointer" : args.getString("mode", "pointer");
+        if (args != null && "true".equals(args.getString("menuRestore"))) mode = "menu-restore";
         start();
     }
 
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
-            if (checkMenuRestore) exerciseMenuRestoreIntent();
-            else exercise();
-            result.putString("stream", checkMenuRestore ? "\nmenu restore intent PASS\n"
-                : "\ntrack input PASS\nDelivered events: " + delivered
-                + "\nFinger HOVER_MOVE is a separate View dispatch replay.\n");
+            if (mode.equals("menu-restore")) {
+                exerciseMenuRestoreIntent();
+                result.putString("stream", "\nmenu restore intent PASS\n");
+            } else if (mode.equals("pointer")) {
+                exercise();
+                result.putString("stream", "\ntrack input PASS\nDelivered events: " + delivered
+                    + "\nFinger HOVER_MOVE is a separate View dispatch replay.\n");
+            } else {
+                require(mode.equals("finger-icon") || mode.equals("finger-text"), "supported test mode");
+                exerciseContact(mode.equals("finger-icon"));
+                result.putString("stream", "\n" + mode + " PASS\nShader and pixel checks: " + delivered + "\n");
+            }
             finish(Activity.RESULT_OK, result);
         } catch (Throwable problem) {
             result.putString("stream", "\ntrack input FAIL\n" + android.util.Log.getStackTraceString(problem)
@@ -213,6 +227,125 @@ public final class TrackInputTest extends Instrumentation {
             && ((ViewGroup) row.getParent()).getDescendantFocusability() != ViewGroup.FOCUS_BLOCK_DESCENDANTS;
     }
 
+    private void exerciseContact(boolean icon) throws Exception {
+        Intent scene = new Intent(Intent.ACTION_MAIN).setClass(getTargetContext(), GlassButtonActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("glass", true).putExtra("traceFingerContact", true)
+            .putExtra("trackBackdrop", icon).putExtra("iconButton", icon).putExtra("shortLabel", !icon);
+        activity = startActivitySync(scene);
+        decor = activity.getWindow().getDecorView();
+        await(() -> decor.hasWindowFocus() && decor.getWidth() == 440 && decor.getHeight() == 800, "reference window");
+        VireButton action = (VireButton) find(icon ? "Next track" : "Play");
+        Rect target = measured(action);
+        Rect region = new Rect(target.left - 32, target.top - 32, target.right + 32, target.bottom + 32);
+        int cx = target.centerX();
+        int y = target.centerY() + 2;
+        // The narrow edge patch excludes the grown label or glyph. The rest checks
+        // use the wider crop; neither includes the lab controls or activation count.
+        Rect opticalPatch = new Rect(cx + 17, y - 10, cx + 37, y + 8);
+        move(MOUSE, 15, 322);
+        settle(region);
+        Bitmap rest = image(mode + "-rest");
+
+        motion(MOUSE, MotionEvent.ACTION_DOWN, cx + 12, y);
+        await(() -> action.materialState() == VireButton.MaterialState.PRESS, "mouse semantic press");
+        Rect pressed = body(action);
+        settle(region);
+        Bitmap mouse = image(mode + "-mouse-press");
+        motion(MOUSE, MotionEvent.ACTION_CANCEL, cx + 12, y);
+        move(MOUSE, 15, 322);
+        await(() -> action.materialState() == VireButton.MaterialState.REST, "mouse press cancels");
+
+        motion(FINGER, MotionEvent.ACTION_DOWN, cx + 12, y);
+        await(() -> action.materialState() == VireButton.MaterialState.PRESS, "off-center finger press");
+        require(pressed.equals(body(action)) && target.equals(measured(action)), "contact changed press or hit geometry");
+        settle(region);
+        Bitmap contact = image(mode + "-finger-down");
+        int contactPixels = changed(mouse, contact, opticalPatch);
+        require(contactPixels > 0, "finger contact contributes visible glass pixels outside the ink");
+        double[] grabbed = contactUniforms();
+        require(grabbed[0] > 0 && grabbed[2] > 0, "native shader received the off-center contact");
+
+        motion(FINGER, MotionEvent.ACTION_MOVE, cx + 25, y);
+        settle(region);
+        Bitmap right = image(mode + "-pull-right");
+        int rightwardPixels = changed(contact, right, opticalPatch);
+        require(rightwardPixels > 0, "rightward pull changes the rendered field outside the ink");
+        require(contactUniforms()[1] > 0, "native shader received a positive rightward pull");
+        motion(FINGER, MotionEvent.ACTION_MOVE, cx - 10, y);
+        settle(region);
+        Bitmap left = image(mode + "-pull-left");
+        int reversedPixels = changed(right, left, opticalPatch);
+        require(reversedPixels > 0 && target.equals(measured(action)),
+            "reversing pull changes the field at fixed hit geometry");
+        require(contactUniforms()[1] < 0, "native shader received a negative leftward pull");
+        delivered.add("optical patch " + opticalPatch.toShortString() + " contact=" + contactPixels
+            + " rightward=" + rightwardPixels + " reversed=" + reversedPixels);
+
+        motion(FINGER, MotionEvent.ACTION_CANCEL, cx - 10, y);
+        await(() -> action.materialState() == VireButton.MaterialState.REST, "cancel drops semantic press");
+        settle(region);
+        require(changed(rest, image(mode + "-cancel-rest"), region) == 0, "contact cancel did not restore the field");
+        double[] canceled = contactUniforms();
+        require(canceled[1] == 0 && canceled[2] == 0, "cancel restored neutral shader input");
+        require(find("Activations: 0") != null, "cancel activated the action");
+
+        motion(FINGER, MotionEvent.ACTION_DOWN, cx - 12, y);
+        await(() -> action.materialState() == VireButton.MaterialState.PRESS, "second off-center press");
+        settle(region);
+        Bitmap leftContact = image(mode + "-finger-down-left");
+        double[] grabbedLeft = contactUniforms();
+        Rect leftPatch = new Rect(cx - 36, y - 10, cx - 16, y + 8);
+        int leftPatchPixels = changed(contact, leftContact, leftPatch);
+        int rightPatchPixels = changed(contact, leftContact, opticalPatch);
+        require(grabbed[1] == 0 && grabbedLeft[0] < 0 && grabbedLeft[1] == 0 && grabbedLeft[2] > 0
+            && leftPatchPixels > 0 && rightPatchPixels > 0,
+            "moving the contact point changes the field before any pull");
+        delivered.add("opposite contact moved " + leftPatchPixels + " left-edge pixels and "
+            + rightPatchPixels + " right-edge pixels");
+        motion(FINGER, MotionEvent.ACTION_CANCEL, cx - 12, y);
+        settle(region);
+        require(changed(rest, image(mode + "-cancel-left-rest"), region) == 0 && find("Activations: 0") != null,
+            "second contact cancels without changing the action or its resting field");
+
+        motion(FINGER, MotionEvent.ACTION_DOWN, cx + 12, y);
+        motion(FINGER, MotionEvent.ACTION_UP, cx + 12, y);
+        await(() -> findOnMain(decor, "Activations: 1") != null, "finger release activates once");
+        settle(region);
+        require(target.equals(measured(action)) && find("Activations: 1") != null, "release changed targets or repeated the click");
+        Bitmap selected = image(mode + "-selected-once");
+        double[] released = contactUniforms();
+        require(released[1] == 0 && released[2] == 0, "release restored neutral shader input");
+        if (!icon) {
+            require(changed(rest, selected, region) == 0, "text action recovers the original field after release");
+        } else {
+            require(find("Night Bus") != null, "icon tap advances to the second track");
+            // A second separately verified activation returns the same optical backdrop.
+            motion(FINGER, MotionEvent.ACTION_DOWN, cx + 12, y);
+            motion(FINGER, MotionEvent.ACTION_UP, cx + 12, y);
+            await(() -> findOnMain(decor, "Activations: 2") != null && findOnMain(decor, "Northbound") != null,
+                "second icon tap returns to the original track");
+            settle(region);
+            require(changed(rest, image(mode + "-released-original-track"), region) == 0,
+                "icon action recovers the original field at the same track");
+        }
+    }
+
+    private double[] contactUniforms() throws Exception {
+        String command = "logcat -d -t 240 --pid " + android.os.Process.myPid() + " -s ButtonFingerContact";
+        String latest = null;
+        try (BufferedReader logs = new BufferedReader(new InputStreamReader(new ParcelFileDescriptor.AutoCloseInputStream(
+            getUiAutomation().executeShellCommand(command)), StandardCharsets.UTF_8))) {
+            for (String line; (line = logs.readLine()) != null; ) if (line.contains(" press=")) latest = line;
+        }
+        require(latest != null, "native AGSL contact trace");
+        Matcher sample = Pattern.compile("center=([^,]+),[^ ]+ pull=([^,]+),[^ ]+ press=([^ ]+)").matcher(latest);
+        require(sample.find(), "signed contact parameters");
+        delivered.add(latest.trim());
+        return new double[]{Double.parseDouble(sample.group(1)), Double.parseDouble(sample.group(2)),
+            Double.parseDouble(sample.group(3))};
+    }
+
     private static Rect sample(Rect area) {
         return new Rect(area.left + 8, area.top + 10, area.left + 33, area.bottom - 10);
     }
@@ -350,6 +483,7 @@ public final class TrackInputTest extends Instrumentation {
 
     private static View findOnMain(View root, String text) {
         if (root instanceof TextView && text.contentEquals(((TextView) root).getText())) return root;
+        if (root.getContentDescription() != null && text.contentEquals(root.getContentDescription())) return root;
         if (root instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) root;
             for (int i = 0; i < group.getChildCount(); i++) {
@@ -408,7 +542,7 @@ public final class TrackInputTest extends Instrumentation {
         MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
         coords.x = x;
         coords.y = y;
-        coords.pressure = action == MotionEvent.ACTION_DOWN ? 1 : 0;
+        coords.pressure = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE ? 1 : 0;
         int button = source == MOUSE && action == MotionEvent.ACTION_DOWN ? MotionEvent.BUTTON_PRIMARY : 0;
         return MotionEvent.obtain(downTime, now, action, 1, new MotionEvent.PointerProperties[]{properties},
             new MotionEvent.PointerCoords[]{coords}, 0, button, 1f, 1f, 0, 0, source, 0);

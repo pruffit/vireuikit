@@ -37,8 +37,8 @@ function click({ x, y }) {
   shell('input', 'tap', String(x), String(y));
 }
 
-function motion(action, x, y) {
-  shell('input', 'motionevent', action, String(x), String(y));
+function motion(action, x, y, source = 'touchscreen') {
+  shell('input', source, 'motionevent', action, String(x), String(y));
 }
 
 async function open(short, backdropOnly, reverse = false) {
@@ -51,7 +51,7 @@ async function open(short, backdropOnly, reverse = false) {
 
 function capture(name) {
   const bytes = adb('exec-out', 'screencap', '-p');
-  writeFileSync(evidence + '/' + name + '.png', bytes);
+  if (name) writeFileSync(evidence + '/' + name + '.png', bytes);
   return PNG.sync.read(bytes);
 }
 
@@ -65,9 +65,22 @@ function sameBody(first, second, box) {
   for (let y = box.top; y < box.bottom; y++) {
     const start = (y * first.width + box.left) * 4;
     const end = (y * first.width + box.right) * 4;
-    assert(first.data.subarray(start, end).equals(second.data.subarray(start, end)),
-      'The button did not return to its original resting pixels');
+    if (!first.data.subarray(start, end).equals(second.data.subarray(start, end))) return false;
   }
+  return true;
+}
+
+async function settledBody(rest, box, name) {
+  const until = performance.now() + 2500;
+  do {
+    const frame = capture();
+    if (sameBody(rest, frame, box)) {
+      writeFileSync(evidence + '/' + name + '.png', PNG.sync.write(frame));
+      return;
+    }
+    await setTimeout(50);
+  } while (performance.now() < until);
+  assert.fail('The button did not return to its original resting pixels: ' + name);
 }
 
 async function holdAndRelease(box, rest) {
@@ -83,17 +96,16 @@ async function holdAndRelease(box, rest) {
   try {
     start();
     await setTimeout(300);
-    const held = capture('long-held');
+    capture('long-held');
     node('Activations: 0', readUi('long-held'));
     finish();
     node('Activations: 1', readUi('long-released'));
-    sameBody(rest, capture('long-released'), box);
+    await settledBody(rest, box, 'long-released');
 
     start();
     await setTimeout(200);
     motion('MOVE', box.x, box.top - 20);
-    await setTimeout(200);
-    sameBody(rest, capture('long-cancelled'), box);
+    await settledBody(rest, box, 'long-cancelled');
     motion('MOVE', box.x, box.y);
     finish();
     node('Activations: 1', readUi('long-cancelled'));
@@ -103,7 +115,7 @@ async function holdAndRelease(box, rest) {
     motion('CANCEL', box.x, box.y);
     down = false;
     node('Activations: 1', readUi('long-system-cancel'));
-    sameBody(rest, capture('long-system-cancel'), box);
+    await settledBody(rest, box, 'long-system-cancel');
     const pid = shell('pidof', 'dev.vireuikit.androidlab').trim();
     const report = adb('logcat', '-d', '--pid', pid, '-s', 'VireButtonLens').toString();
     writeFileSync(evidence + '/long-material.log', report);
@@ -111,7 +123,14 @@ async function holdAndRelease(box, rest) {
     assert(indices[1] > indices[0], 'The held material must change refraction index');
     assert.deepEqual(indices, [indices[0], indices[1], indices[0], indices[1], indices[0], indices[1], indices[0]],
       'Expected to restore resting optics after release, leave and external cancellation');
-    return held;
+    // Measure the kit body separately from the contact light outside its contour.
+    motion('DOWN', box.x, box.y, 'mouse');
+    try {
+      await setTimeout(250);
+      return capture('long-held-geometry');
+    } finally {
+      motion('CANCEL', box.x, box.y, 'mouse');
+    }
   } finally {
     if (down) motion('CANCEL', box.x, box.y);
   }

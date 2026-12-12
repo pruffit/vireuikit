@@ -5,8 +5,19 @@ import { atomMaterial, ATOM_AT_REST } from '../kit/atom';
 import { menuItemFill, menuMaterial } from '../kit/menu';
 export { DEFAULT_GROWTH_TIMING } from '../kit/morph';
 export { WIDTH_BREAKPOINTS } from '../kit/adaptive/classes';
-import { circleGeometry, debugIndex, MAX_BEVEL_FRACTION, resolveOptics, RIM_FRACTION, sizeGain, toLensProps,
+import { circleGeometry, debugIndex, MAX_BEVEL_FRACTION, MAX_STRETCH, resolveOptics, RIM_FRACTION, sizeGain, toLensProps,
   VIREGLASS_CONTROL_MATERIAL } from 'vireglass';
+import { ACCESSIBILITY, SPRING, TOUCH } from 'vireglass/law';
+
+export const fingerContactLaw = {
+  ...SPRING,
+  maxStretch: MAX_STRETCH,
+  radiusOfHalfSize: TOUCH.radiusOfHalfSize,
+  pressGrow: TOUCH.pressGrow,
+  waveOfTravel: TOUCH.waveOfTravel,
+  releaseWave: TOUCH.releaseWave,
+  stillPress: ACCESSIBILITY.stillPress,
+};
 
 const input = { touch: true };
 const size = BUTTON_SIZES[defaultSize(input)];

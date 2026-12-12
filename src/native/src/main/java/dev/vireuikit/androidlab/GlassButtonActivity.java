@@ -39,6 +39,7 @@ public final class GlassButtonActivity extends Activity {
     private int activations;
     private TrackMenu menu;
     private VireButton action;
+    private FingerContact fingerContact;
     private TrackBackdrop trackState;
     private CheckBox glassToggle;
     private Bundle pendingPlacement;
@@ -110,6 +111,10 @@ public final class GlassButtonActivity extends Activity {
         profiles.put(VireButton.MaterialState.REST, new LensState(this, lens, "rest", density, backdropOnly));
         profiles.put(VireButton.MaterialState.HOVER, new LensState(this, lens, "hover", density, backdropOnly));
         profiles.put(VireButton.MaterialState.PRESS, new LensState(this, lens, "held", density, backdropOnly));
+        if (!trackMenu && !backdropOnly && !rawBackdrop) {
+            fingerContact = new FingerContact(action, glass, getIntent().getBooleanExtra("traceFingerContact", false));
+            action.setOnTouchListener(fingerContact);
+        }
         bindLens(root, action, glass, profiles, density);
         if (trackMenu) {
             menu = new TrackMenu(this, root, scene, action, glass, rawBackdrop, backdropOnly, edgeMenu, advance);
@@ -187,6 +192,7 @@ public final class GlassButtonActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (fingerContact != null) fingerContact.reset();
         if (windowInfo != null) windowInfo.removeWindowLayoutInfoListener(foldChanged);
         super.onStop();
     }
@@ -291,6 +297,7 @@ public final class GlassButtonActivity extends Activity {
         Rect bounds = new Rect();
         Rect previous = new Rect();
         int[] previousScene = new int[3];
+        long[] previousContact = {-1};
         root.getViewTreeObserver().addOnPreDrawListener(() -> {
             if (glass.getVisibility() != View.VISIBLE || action.getVisibility() != View.VISIBLE ||
                 (menu != null && menu.isCarrying())) {
@@ -304,22 +311,28 @@ public final class GlassButtonActivity extends Activity {
             if (bounds.isEmpty() || width <= 0 || height <= 0) return true;
             VireButton.MaterialState material = action.materialState();
             int state = material.ordinal();
+            long contactRevision = fingerContact == null ? 0 : fingerContact.revision();
             boolean materialChanged = state != previousScene[2] || bounds.width() != previous.width();
             if (materialChanged || !bounds.equals(previous) ||
-                width != previousScene[0] || height != previousScene[1]) {
+                width != previousScene[0] || height != previousScene[1] || contactRevision != previousContact[0]) {
                 LensState lens = profiles.get(material);
                 RuntimeShader shader = lens.shader;
                 if (materialChanged) lens.optics.apply(shader, bounds.width(), density);
                 float halfW = bounds.width() / 2f;
                 float halfH = bounds.height() / 2f;
-                shader.setFloatUniform("u_halfSize", halfW, halfH);
-                shader.setFloatUniform("u_corner", Math.min(halfW, halfH));
+                if (fingerContact == null) {
+                    shader.setFloatUniform("u_halfSize", halfW, halfH);
+                    shader.setFloatUniform("u_corner", Math.min(halfW, halfH));
+                } else {
+                    fingerContact.apply(shader, halfW, halfH);
+                }
                 glass.setRenderEffect(LensShader.effect(shader, width, height,
                     bounds.exactCenterX(), bounds.exactCenterY()));
                 previous.set(bounds);
                 previousScene[0] = width;
                 previousScene[1] = height;
                 previousScene[2] = state;
+                previousContact[0] = contactRevision;
             }
             return true;
         });
@@ -328,6 +341,7 @@ public final class GlassButtonActivity extends Activity {
     private void showGlass(VireButton action, View glass, TrackBackdrop tracks,
                                   boolean enabled, boolean rawBackdrop) {
         action.setPlainBodyVisible(!enabled && !rawBackdrop);
+        if (!enabled && fingerContact != null) fingerContact.reset();
         if (tracks != null) tracks.setCaptureEnabled(enabled);
         if (menu != null) menu.setGlass(enabled);
         glass.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE);
