@@ -549,8 +549,22 @@ async function foldRoundTrip() {
         shell('am', 'start', '-W', '--activity-single-top', '--activity-reorder-to-front', '-n', component,
           '--ez', 'trackBackdrop', 'true', '--ez', 'trackMenu', 'true', '--ez', 'glass', 'true');
       }
-      const afterReentry = reentry ? shell('dumpsys', 'activity', 'activities') : current;
-      const resumed = afterReentry.match(/topResumedActivity=ActivityRecord\{(\w+) [^\n]*dev\.vireuikit\.androidlab\/\.GlassButtonActivity/)?.[1];
+      let afterReentry = reentry ? shell('dumpsys', 'activity', 'activities') : current;
+      const resumedScene = /topResumedActivity=ActivityRecord\{(\w+) [^\n]*dev\.vireuikit\.androidlab\/\.GlassButtonActivity/;
+      // The cover can go to sleep after the hinge reports CLOSED. The single-top
+      // intent may already be delivered while System UI still owns the window.
+      if (state === 'CLOSED' && !resumedScene.test(afterReentry)) {
+        await delay(500);
+        shell('input', 'keyevent', 'KEYCODE_WAKEUP');
+        shell('wm', 'dismiss-keyguard');
+        for (let attempt = 0; attempt < 8 && !resumedScene.test(afterReentry); attempt++) {
+          await delay(250);
+          afterReentry = shell('dumpsys', 'activity', 'activities');
+        }
+      }
+      writeFileSync(evidence + '/' + name + '-lifecycle.txt',
+        'Before wake\n' + beforeWake + '\nAfter wake\n' + current + '\nAfter reentry\n' + afterReentry);
+      const resumed = afterReentry.match(resumedScene)?.[1];
       assert(resumed, 'The track scene did not resume in ' + name);
       activeRecord ??= resumed;
       assert.equal(resumed, activeRecord, 'The original activity was replaced in ' + name);
@@ -567,8 +581,6 @@ async function foldRoundTrip() {
       const pid = shell('pidof', app).trim();
       const log = adb('logcat', '-d', '--pid', pid, '-s', 'TrackMenuGeometry', 'TrackMenuPosture').toString();
       writeFileSync(evidence + '/' + name + '-device.txt', deviceState + display + displayDump + current);
-      writeFileSync(evidence + '/' + name + '-lifecycle.txt',
-        'Before wake\n' + beforeWake + '\nAfter wake\n' + current + '\nAfter reentry\n' + afterReentry);
       writeFileSync(evidence + '/' + name + '-app.txt', log);
       capture(name, width, height, activeDisplay);
       const opened = menuItems(readUi(name), false, Math.round(48 * density));
