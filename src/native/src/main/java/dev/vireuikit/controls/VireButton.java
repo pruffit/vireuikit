@@ -1,11 +1,17 @@
 package dev.vireuikit.controls;
 
 import android.content.Context;
+import android.graphics.BlendMode;
 import android.graphics.Canvas;
-import android.graphics.ColorFilter;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -28,6 +34,7 @@ public class VireButton extends Button {
     private final float radius;
     private final float padding;
     private final boolean iconOnly;
+    private final RenderNode heldLabel;
     private boolean plainBodyVisible = true;
     private final PointerHover pointerHover = new PointerHover(this);
     private boolean keyboardFocusVisible = true;
@@ -40,6 +47,16 @@ public class VireButton extends Button {
         super(context);
         this.iconOnly = iconOnly;
         density = getResources().getDisplayMetrics().density;
+        heldLabel = iconOnly ? null : new RenderNode("VireUIKit held label");
+        if (heldLabel != null) {
+            float blur = dp(TouchButtonModel.LABEL_DEFOCUS);
+            ColorMatrix core = new ColorMatrix();
+            core.setScale(1f, 1f, 1f, TouchButtonModel.LABEL_HELD_OPACITY);
+            heldLabel.setRenderEffect(RenderEffect.createBlendModeEffect(
+                RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.DECAL),
+                RenderEffect.createColorFilterEffect(new ColorMatrixColorFilter(core)),
+                BlendMode.SRC_OVER));
+        }
         bodyHeight = iconOnly ? TouchButtonModel.ICON_HEIGHT_DP : TouchButtonModel.HEIGHT_DP;
         radius = iconOnly ? TouchButtonModel.ICON_RADIUS_DP : TouchButtonModel.RADIUS_DP;
         padding = iconOnly ? 0f : TouchButtonModel.PADDING_DP;
@@ -102,12 +119,22 @@ public class VireButton extends Button {
     }
 
     private boolean menuCarried;
+    private boolean showingHeldLabel;
 
     public void setMenuCarried(boolean carried) {
         if (menuCarried == carried) return;
         menuCarried = carried;
         if (carried) pointerHover.clear();
         invalidate();
+    }
+
+    /** Keep the outgoing label as last drawn until the menu has hidden it. */
+    public void setCarriedLabelAlpha(float alpha) {
+        if (alpha == 0f && showingHeldLabel) {
+            showingHeldLabel = false;
+            invalidate();
+        }
+        setAlpha(alpha);
     }
 
     public void setKeyboardFocusVisible(boolean visible) {
@@ -174,6 +201,30 @@ public class VireButton extends Button {
     }
 
     protected void drawGlyph(Canvas canvas, int ink, float scale) {}
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        // The capsule and focus ring are already drawn. Keep the menu's own handoff
+        // effect on the view independent of the pressed text.
+        if (!menuCarried) showingHeldLabel = heldLabel != null && materialState() == MaterialState.PRESS;
+        if (!showingHeldLabel || !canvas.isHardwareAccelerated()) {
+            super.onDraw(canvas);
+            return;
+        }
+        // A centered single-line TextView can scroll to the middle of a much
+        // wider layout. Record just the visible viewport in node coordinates.
+        int x = getScrollX();
+        int y = getScrollY();
+        heldLabel.setPosition(x, y, x + getWidth(), y + getHeight());
+        Canvas recording = heldLabel.beginRecording();
+        try {
+            recording.translate(-x, -y);
+            super.onDraw(recording);
+        } finally {
+            heldLabel.endRecording();
+        }
+        canvas.drawRenderNode(heldLabel);
+    }
 
     @Override
     protected void drawableStateChanged() {

@@ -6,6 +6,7 @@
     "check:android": "node check-android.mjs",
     "check:button": "node check-button.mjs",
     "check:button-glass": "node check-button-glass.mjs",
+    "check:button-label": "node check-button-label.mjs",
     "check:track-glass": "node check-track-glass.mjs",
     "check:icon-glass": "node check-track-glass.mjs --icon",
     "check:track-menu": "node check-track-menu.mjs",

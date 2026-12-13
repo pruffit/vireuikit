@@ -1,6 +1,7 @@
 import { NAV_SIZES } from '../kit/nav';
 import { SURFACE_INK } from '../kit/sheet';
 import { ICON_DISABLED_INK_OPACITY, ICON_PRESS_INK_LOSS } from '../kit/icon-ink';
+import { LABEL_PRESS_INK_LOSS } from '../kit/response';
 
 const HOST = ':is(vire-button,vire-icon-button)[data-vk]';
 const BODY = `${HOST}>button`;
@@ -32,7 +33,7 @@ ${BODY}{appearance:none;-webkit-appearance:none;box-sizing:border-box;margin:0;b
  font:inherit;font-weight:500;line-height:1;white-space:nowrap;color:inherit;
  display:inline-flex;align-items:center;justify-content:center;gap:8px;position:relative;
  height:var(--vk-height);min-width:var(--vk-height);padding:0 var(--vk-pad-x);border-radius:var(--vk-radius);
- -webkit-text-fill-color:color-mix(in srgb,currentColor calc((1 - var(--vk-press)*.55)*var(--vk-carry)*100%),transparent);
+ -webkit-text-fill-color:color-mix(in srgb,currentColor calc((1 - var(--vk-press)*${LABEL_PRESS_INK_LOSS})*var(--vk-carry)*100%),transparent);
  text-shadow:0 0 calc((var(--vk-press)*var(--vk-defocus) + (1 - var(--vk-carry))*4)*1px) color-mix(in srgb,currentColor calc(var(--vk-carry)*100%),transparent);
  background:transparent;cursor:pointer;touch-action:manipulation;user-select:none;-webkit-tap-highlight-color:transparent;
  transform:scale(calc(1 + var(--vk-press)*var(--vk-grow)))}

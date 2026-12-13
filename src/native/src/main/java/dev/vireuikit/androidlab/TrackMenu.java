@@ -560,7 +560,7 @@ final class TrackMenu {
         panel.setClipBounds(new Rect((int) Math.floor(body.x - target.x), (int) Math.floor(body.y - target.y),
             (int) Math.ceil(body.x + body.width - target.x), (int) Math.ceil(body.y + body.height - target.y)));
         panel.setAlpha((float) Math.min(1, motionFrame.incoming * 2));
-        trigger.setAlpha((float) motionFrame.outgoing);
+        trigger.setCarriedLabelAlpha((float) motionFrame.outgoing);
         blur(panel, motionFrame.incoming, 8);
         blur(trigger, motionFrame.outgoing, 4);
         if (open && motionFrame.incoming >= 1) setReady(true);

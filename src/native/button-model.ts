@@ -1,5 +1,5 @@
 import { BUTTON_SIZES, defaultSize, iconButtonSize, menuSize, minTarget } from '../kit/sizes';
-import { pressResponse } from '../kit/response';
+import { LABEL_PRESS_INK_LOSS, pressResponse } from '../kit/response';
 import { ICON_DISABLED_INK_OPACITY, ICON_PRESS_INK_LOSS } from '../kit/icon-ink';
 import { atomMaterial, ATOM_AT_REST } from '../kit/atom';
 import { menuItemFill, menuMaterial, TYPEAHEAD_SECONDS } from '../kit/menu';
@@ -21,6 +21,7 @@ export const fingerContactLaw = {
 
 const input = { touch: true };
 const size = BUTTON_SIZES[defaultSize(input)];
+const buttonResponse = pressResponse('button');
 const icon = iconButtonSize(defaultSize(input));
 const iconResponse = pressResponse('iconButton');
 const menu = menuSize(defaultSize(input));
@@ -34,7 +35,9 @@ export const metrics = {
   RADIUS_DP: size.radius,
   // The Android target floor is 48 dp (docs/acceptance.md, sizes table).
   MIN_TARGET_DP: target,
-  PRESS_GROWTH: pressResponse('button').grow,
+  PRESS_GROWTH: buttonResponse.grow,
+  LABEL_DEFOCUS: buttonResponse.defocus,
+  LABEL_HELD_OPACITY: 1 - LABEL_PRESS_INK_LOSS,
   ICON_HEIGHT_DP: icon.height,
   ICON_RADIUS_DP: icon.radius,
   ICON_SIZE_DP: icon.icon,

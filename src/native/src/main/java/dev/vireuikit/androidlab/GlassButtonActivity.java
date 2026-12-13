@@ -2,10 +2,13 @@ package dev.vireuikit.androidlab;
 
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RuntimeShader;
+import android.graphics.drawable.BitmapDrawable;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Choreographer;
@@ -25,6 +28,7 @@ import androidx.window.layout.WindowInfoTracker;
 import androidx.window.layout.WindowLayoutInfo;
 import dev.vireuikit.controls.VireButton;
 import dev.vireuikit.controls.VireIconButton;
+import org.json.JSONException;
 import org.json.JSONObject;
 import java.util.Objects;
 import java.util.Locale;
@@ -39,6 +43,10 @@ public final class GlassButtonActivity extends Activity {
     private int activations;
     private TrackMenu menu;
     private VireButton action;
+    private View source;
+    private View glass;
+    private final EnumMap<VireButton.MaterialState, LensState> profiles = new EnumMap<>(VireButton.MaterialState.class);
+    private final Rect lastLensBounds = new Rect();
     private FingerContact fingerContact;
     private TrackBackdrop trackState;
     private CheckBox glassToggle;
@@ -66,9 +74,9 @@ public final class GlassButtonActivity extends Activity {
         TrackBackdrop tracks = trackBackdrop ? new TrackBackdrop(this) : null;
         trackState = tracks;
         if (tracks != null && state != null) tracks.select(state.getBoolean("secondTrack"));
-        View source = tracks != null ? tracks : new StripeView(this, reverseStripes);
+        source = tracks != null ? tracks : new StripeView(this, reverseStripes);
         scene.addView(source, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
-        View glass = tracks != null ? tracks.replayView() : new StripeView(this, reverseStripes);
+        glass = tracks != null ? tracks.replayView() : new StripeView(this, reverseStripes);
         glass.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         scene.addView(glass, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
 
@@ -107,7 +115,6 @@ public final class GlassButtonActivity extends Activity {
 
         boolean backdropOnly = getIntent().getBooleanExtra("backdropOnly", false);
         JSONObject lens = LensShader.readConfig(this, iconButton ? "icon-lens.json" : "button-lens.json");
-        EnumMap<VireButton.MaterialState, LensState> profiles = new EnumMap<>(VireButton.MaterialState.class);
         profiles.put(VireButton.MaterialState.REST, new LensState(this, lens, "rest", density, backdropOnly));
         profiles.put(VireButton.MaterialState.HOVER, new LensState(this, lens, "hover", density, backdropOnly));
         profiles.put(VireButton.MaterialState.PRESS, new LensState(this, lens, "held", density, backdropOnly));
@@ -115,7 +122,7 @@ public final class GlassButtonActivity extends Activity {
             fingerContact = new FingerContact(action, glass, getIntent().getBooleanExtra("traceFingerContact", false));
             action.setOnTouchListener(fingerContact);
         }
-        bindLens(root, action, glass, profiles, density);
+        bindLens(root, density);
         if (trackMenu) {
             menu = new TrackMenu(this, root, scene, action, glass, rawBackdrop, backdropOnly, edgeMenu, advance);
             windowInfo = new WindowInfoTrackerCallbackAdapter(WindowInfoTracker.getOrCreate(this));
@@ -300,10 +307,31 @@ public final class GlassButtonActivity extends Activity {
         }
     }
 
-    private void bindLens(FrameLayout root, VireButton action, View glass,
-                                 EnumMap<VireButton.MaterialState, LensState> profiles, float density) {
+    /** Static image scene. The host supplies the VireGlass sample and ink together. */
+    void showBackdrop(Bitmap image, JSONObject sample) {
+        if (trackState != null) throw new IllegalStateException("Cannot replace the live track");
+        source.setForeground(new BitmapDrawable(getResources(), image));
+        glass.setForeground(new BitmapDrawable(getResources(), image));
+        try {
+            boolean lightInk = sample.getBoolean("lightInk");
+            action.setTextColor(lightInk ? Color.WHITE : Color.BLACK);
+            for (LensState state : profiles.values()) {
+                state.shader.setFloatUniform("u_ink", lightInk ? 1f : 0f);
+                state.shader.setFloatUniform("u_probeLuma", (float) sample.getDouble("luma"));
+                state.shader.setFloatUniform("u_probeBusy", (float) sample.getDouble("busy"));
+                state.shader.setFloatUniform("u_probeRange", (float) sample.getDouble("lo"), (float) sample.getDouble("hi"));
+                state.shader.setFloatUniform("u_probe", (float) sample.getDouble("r"),
+                    (float) sample.getDouble("g"), (float) sample.getDouble("b"));
+            }
+        } catch (JSONException e) {
+            throw new IllegalArgumentException("Invalid backdrop sample", e);
+        }
+        lastLensBounds.setEmpty();
+    }
+
+    private void bindLens(FrameLayout root, float density) {
         Rect bounds = new Rect();
-        Rect previous = new Rect();
+        Rect previous = lastLensBounds;
         int[] previousScene = new int[3];
         long[] previousContact = {-1};
         root.getViewTreeObserver().addOnPreDrawListener(() -> {

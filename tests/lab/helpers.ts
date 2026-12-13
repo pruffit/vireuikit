@@ -24,18 +24,32 @@ export async function openCase(page: Page, query: string, path = '/'): Promise<v
 export const press = (host: Locator) =>
   host.evaluate((el) => Number(getComputedStyle(el).getPropertyValue('--vk-press')));
 
-/** Presses the button with a synthetic pointerdown and reads the press value one frame later: a
- *  spring has barely moved by then, an instant one is done. */
-export const pressFirstFrame = (host: Locator) =>
-  host.evaluate(
-    (el) =>
-      new Promise<number>((resolve) => {
-        el.querySelector('button')!.dispatchEvent(
-          new PointerEvent('pointerdown', { button: 0, bubbles: true, pointerType: 'mouse' }),
-        );
-        requestAnimationFrame(() => resolve(Number(getComputedStyle(el).getPropertyValue('--vk-press'))));
-      }),
-  );
+/** Use a capturable pointer. Schedule the read inside pointerdown so a Playwright
+ *  round trip cannot move the sample past the first frame of the spring. */
+export async function pressFirstFrame(host: Locator): Promise<number> {
+  const button = host.locator('button');
+  const { x, y } = await centerOf(button);
+  const { mouse } = host.page();
+  await mouse.move(x, y);
+  const sample = await host.evaluateHandle(el => {
+    const result = { frame: null as Promise<number> | null };
+    el.querySelector('button')!.addEventListener('pointerdown', () => {
+      result.frame = new Promise(resolve => requestAnimationFrame(() =>
+        resolve(Number(getComputedStyle(el).getPropertyValue('--vk-press')))));
+    }, { once: true });
+    return result;
+  });
+  try {
+    await mouse.down();
+    return await sample.evaluate(({ frame }) => {
+      if (!frame) throw new Error('The press missed the button');
+      return frame;
+    });
+  } finally {
+    await mouse.up();
+    await sample.dispose();
+  }
+}
 
 export const scaleOf = (button: Locator) =>
   button.evaluate((el) => {

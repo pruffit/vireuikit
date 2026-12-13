@@ -59,7 +59,11 @@ input, and captures rest, hold, leave and keyboard focus in `build/button-check/
 It verifies activation count, disabled behavior, minimum target size, press
 growth, cancellation when reentering after a leave, and the focus outline.
 
-The default labeled touch button has immediate state feedback.
+The default labeled touch button has immediate state feedback. On a hardware
+canvas a press softens the native label, retaining a sharp core. The radius
+and core opacity come from the kit's press response and label ink model.
+The capsule, focus ring, hit bounds and accessible text stay independent
+of the foreground effect. Software drawing keeps the original text.
 
 ## Glass on the action button
 
@@ -89,6 +93,31 @@ sequence and exact resting pixels after release and cancellation.
 The reference configuration is `VireMusic_Test` on API 36 at 440 × 800 px,
 160 dpi, default font scale and English labels. The pixel samples in the
 check assume that density and font scale.
+
+### Pressed label
+
+Use the reference configuration above, install the root dependencies and
+Playwright Chromium, then run from this directory:
+
+```sh
+./gradlew installDebug installDebugAndroidTest
+npm run check:button-label
+```
+
+Chromium renders only the six backgrounds from `lab/backdrops.ts` and a
+light/dark split. For each static image the host supplies VireGlass's
+backdrop statistics and ink polarity for the resting Play footprint.
+The lab applies them to the text and all three lens states. This fixture
+does not implement a continuous probe for moving content.
+
+The test injects Android touch events and pairs each screenshot with
+the same glass while the foreground is hidden. In `build/button-label-check/`
+it records the ink coverage, peak, normalized squared gradient and median
+sRGB contrast of core pixels in each half of Play. A dimmed copy alone
+cannot pass the sharpness check. Each half must reach a median of 4.5:1
+at rest and while held. This is a sampled regression check. It also checks
+cancellation, repeat press and the outgoing and returning foreground
+separately from the full menu motion test.
 
 ## Glass over a changing track row
 

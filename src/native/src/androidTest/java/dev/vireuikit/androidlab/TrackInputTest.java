@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
@@ -24,12 +25,14 @@ import java.io.FileOutputStream;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.json.JSONObject;
 import org.xmlpull.v1.XmlSerializer;
 
 /** Uses Android InputDispatcher, and records the source and tool delivered to the kit views. */
@@ -41,10 +44,12 @@ public final class TrackInputTest extends Instrumentation {
     private View decor;
     private long downTime;
     private String mode;
+    private String[] backdrops;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         mode = args == null ? "pointer" : args.getString("mode", "pointer");
+        if (mode.equals("button-label")) backdrops = args.getString("backdrops", "").split(",");
         if (args != null && "true".equals(args.getString("menuRestore"))) mode = "menu-restore";
         start();
     }
@@ -55,6 +60,9 @@ public final class TrackInputTest extends Instrumentation {
             if (mode.equals("menu-restore")) {
                 exerciseMenuRestoreIntent();
                 result.putString("stream", "\nmenu restore intent PASS\n");
+            } else if (mode.equals("button-label")) {
+                exerciseLabel();
+                result.putString("stream", "\nbutton-label PASS\n");
             } else if (mode.equals("pointer")) {
                 exercise();
                 result.putString("stream", "\ntrack input PASS\nDelivered events: " + delivered
@@ -277,6 +285,84 @@ public final class TrackInputTest extends Instrumentation {
             && ((ViewGroup) row.getParent()).getDescendantFocusability() != ViewGroup.FOCUS_BLOCK_DESCENDANTS;
     }
 
+    private void exerciseLabel() throws Exception {
+        Intent scene = new Intent(Intent.ACTION_MAIN).setClass(getTargetContext(), GlassButtonActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("glass", true).putExtra("shortLabel", true);
+        activity = startActivitySync(scene);
+        decor = activity.getWindow().getDecorView();
+        await(() -> decor.hasWindowFocus() && decor.getWidth() == 440 && decor.getHeight() == 800, "reference window");
+        VireButton action = (VireButton) find("Play");
+        Rect target = measured(action);
+        move(MOUSE, 15, 322);
+        for (String name : backdrops) {
+            require(name.matches("[a-z]+"), "invalid backdrop name");
+            String prefix = "label-" + name;
+            File source = new File(getTargetContext().getCacheDir(), prefix + ".png");
+            Bitmap backdrop = BitmapFactory.decodeFile(source.getPath());
+            require(backdrop != null && backdrop.getWidth() == 440 && backdrop.getHeight() == 800, "backdrop size");
+            File data = new File(source.getParentFile(), prefix + ".json");
+            JSONObject sample = new JSONObject(new String(Files.readAllBytes(data.toPath()), StandardCharsets.UTF_8));
+            runOnMainSync(() -> ((GlassButtonActivity) activity).showBackdrop(backdrop, sample));
+            settle(target);
+            Bitmap rest = captureLabel(action, prefix + "-rest");
+            motion(FINGER, MotionEvent.ACTION_DOWN, target.centerX(), target.centerY());
+            Bitmap held;
+            try {
+                await(() -> action.materialState() == VireButton.MaterialState.PRESS, "touch press");
+                settle(target);
+                held = captureLabel(action, prefix + "-held");
+                require(target.equals(measured(action)), "press moved Play");
+            } finally {
+                motion(FINGER, MotionEvent.ACTION_CANCEL, target.centerX(), target.centerY());
+            }
+            await(() -> action.materialState() == VireButton.MaterialState.REST, "cancel press");
+            settle(target);
+            require(changed(rest, screen(), target) == 0 && find("Activations: 0") != null,
+                "cancel must restore Play without activating it: " + name);
+            if (name.equals("light")) checkLabelHandoff(action, target, rest, held);
+        }
+    }
+
+    // Isolate the menu's foreground handoff at its two endpoints. Keep the
+    // original glass underneath to distinguish changes in the ink from motion.
+    private void checkLabelHandoff(VireButton action, Rect target, Bitmap rest, Bitmap held) throws Exception {
+        int x = target.centerX();
+        int y = target.centerY();
+        Rect ink = new Rect(x - 20, y - 12, x + 20, y + 12);
+        motion(FINGER, MotionEvent.ACTION_DOWN, x, y);
+        try {
+            await(() -> action.materialState() == VireButton.MaterialState.PRESS, "repeat press");
+            settle(target);
+            require(changed(held, image("label-repeat"), target) == 0, "repeat press changed Play");
+            runOnMainSync(() -> action.setMenuCarried(true));
+        } finally {
+            motion(FINGER, MotionEvent.ACTION_CANCEL, x, y);
+        }
+        await(() -> action.materialState() == VireButton.MaterialState.REST, "release during handoff");
+        settle(target);
+        Bitmap outgoing = image("label-outgoing");
+        require(changed(rest, outgoing, ink) > 40, "outgoing label snapped back to sharp");
+        runOnMainSync(() -> action.setCarriedLabelAlpha(0f));
+        settle(target);
+        runOnMainSync(() -> action.setCarriedLabelAlpha(1f));
+        settle(target);
+        require(changed(rest, image("label-returning"), target) == 0, "returning label retained press blur");
+        runOnMainSync(() -> action.setMenuCarried(false));
+    }
+
+    private Bitmap captureLabel(VireButton action, String name) throws Exception {
+        Bitmap labeled = image(name);
+        // The lens is a sibling. Hide the label only, without releasing or changing layout.
+        runOnMainSync(() -> action.setAlpha(0f));
+        try {
+            image(name + "-glass");
+        } finally {
+            runOnMainSync(() -> action.setAlpha(1f));
+        }
+        return labeled;
+    }
+
     private void exerciseContact(boolean icon) throws Exception {
         Intent scene = new Intent(Intent.ACTION_MAIN).setClass(getTargetContext(), GlassButtonActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -451,7 +537,7 @@ public final class TrackInputTest extends Instrumentation {
             }
         }
         before.recycle();
-        throw new AssertionError("menu did not settle before testing row hover");
+        throw new AssertionError(mode + " did not settle in " + region);
     }
 
     private static void accessible(XmlSerializer xml, AccessibilityNodeInfo node) throws Exception {

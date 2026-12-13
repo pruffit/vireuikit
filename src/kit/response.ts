@@ -1,5 +1,8 @@
 import { atomLift, type VireUIKitAtomKind } from './atom';
 
+/** A full press leaves part of the sharp label over its defocused copy. */
+export const LABEL_PRESS_INK_LOSS = 0.55;
+
 export type PressResponse = {
   /** Fraction of its own size the body adds at full press. */
   grow: number;
