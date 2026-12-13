@@ -1,0 +1,5 @@
+<resources>
+    <string name="lab_play_button">Play button</string>
+    <string name="lab_next_track_icon">Next track icon</string>
+    <string name="lab_refraction_test">Refraction test</string>
+</resources>

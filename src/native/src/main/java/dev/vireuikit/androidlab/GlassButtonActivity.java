@@ -151,10 +151,15 @@ public final class GlassButtonActivity extends Activity {
         out.putBoolean("triggerFocused", pendingPlacement != null
             ? pendingPlacement.getBoolean("triggerFocused")
             : action.hasFocus() || (menu != null && menu.shouldRestoreTriggerFocus()));
+        out.putInt("menuTabDirection", pendingPlacement != null ? pendingPlacement.getInt("menuTabDirection")
+            : menu == null ? 0 : menu.pendingTabDirection());
         out.putBoolean("menuOpen", pendingPlacement != null
             ? pendingPlacement.getBoolean("menuOpen") : menu != null && menu.isOpen());
         out.putBoolean("itemFocused", pendingPlacement != null
             ? pendingPlacement.getBoolean("itemFocused") : menu != null && menu.shouldRestoreItemFocus());
+        out.putInt("focusedMenuItem", pendingPlacement != null
+            ? pendingPlacement.getInt("focusedMenuItem", pendingPlacement.getBoolean("itemFocused") ? 0 : -1)
+            : menu == null ? -1 : menu.itemToRestore());
     }
 
     private void restoreFocusAndMenu(FrameLayout root, Bundle state) {
@@ -177,7 +182,10 @@ public final class GlassButtonActivity extends Activity {
         if (menu != null && pendingPlacement.getBoolean("menuOpen")) {
             // Wait for this window's actual feature report, including an empty fold list.
             if (!foldReported) return;
-            menu.restoreOpen(pendingPlacement.getBoolean("itemFocused"));
+            int previous = pendingPlacement.getBoolean("itemFocused") ? 0 : -1;
+            menu.restoreOpen(pendingPlacement.getInt("focusedMenuItem", previous));
+        } else if (menu != null && pendingPlacement.getInt("menuTabDirection") != 0) {
+            menu.continueTabFromTrigger(pendingPlacement.getInt("menuTabDirection"));
         } else if (pendingPlacement.getBoolean("triggerFocused") && keyboardFocusVisible) {
             action.requestFocus();
         }
@@ -350,14 +358,14 @@ public final class GlassButtonActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         // Android can consume the first navigation down event while leaving touch mode.
-        if (event.isFromSource(InputDevice.SOURCE_KEYBOARD) || event.isFromSource(InputDevice.SOURCE_DPAD)) {
+        // Virtual key events can arrive without a source. Keep non-system keys
+        // on the keyboard path without treating Android Back as navigation.
+        if (event.isFromSource(InputDevice.SOURCE_KEYBOARD) || event.isFromSource(InputDevice.SOURCE_DPAD)
+            || (menu != null && event.getSource() == InputDevice.SOURCE_UNKNOWN && !event.isSystem())) {
             setKeyboardFocusVisible(true);
         }
         if (menu != null && menu.handleRetractingKey(event)) return true;
-        if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && menu != null && menu.isOpen()) {
-            if (event.getAction() == KeyEvent.ACTION_UP) menu.close();
-            return true;
-        }
+        if (menu != null && menu.handleNavigationKey(event)) return true;
         return super.dispatchKeyEvent(event);
     }
 

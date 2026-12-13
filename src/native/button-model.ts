@@ -2,7 +2,7 @@ import { BUTTON_SIZES, defaultSize, iconButtonSize, menuSize, minTarget } from '
 import { pressResponse } from '../kit/response';
 import { ICON_DISABLED_INK_OPACITY, ICON_PRESS_INK_LOSS } from '../kit/icon-ink';
 import { atomMaterial, ATOM_AT_REST } from '../kit/atom';
-import { menuItemFill, menuMaterial } from '../kit/menu';
+import { menuItemFill, menuMaterial, TYPEAHEAD_SECONDS } from '../kit/menu';
 export { DEFAULT_GROWTH_TIMING } from '../kit/morph';
 export { WIDTH_BREAKPOINTS } from '../kit/adaptive/classes';
 import { circleGeometry, debugIndex, MAX_BEVEL_FRACTION, MAX_STRETCH, resolveOptics, RIM_FRACTION, sizeGain, toLensProps,
@@ -47,6 +47,7 @@ export const metrics = {
   MENU_RADIUS_DP: menu.radius,
   MENU_LABEL_PAD_DP: menu.labelPad,
   MENU_TRAILING_DP: menu.row,
+  MENU_TYPEAHEAD_MS: TYPEAHEAD_SECONDS * 1000,
   MENU_ITEM_RADIUS_DP: menu.itemRadius,
   MENU_ITEM_ACTIVE_FILL: menuItemFill({ active: true, pressed: false, disabled: false }),
   MENU_ITEM_PRESSED_FILL: menuItemFill({ active: true, pressed: true, disabled: false }),

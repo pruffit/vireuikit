@@ -6,7 +6,8 @@
         <activity android:name=".GlassButtonActivity" android:exported="true"
             android:configChanges="screenSize|smallestScreenSize|screenLayout"
             android:enableOnBackInvokedCallback="true" />
-        <activity android:name=".SmokeActivity" android:exported="true">
+        <activity android:name=".SmokeActivity" android:exported="true" />
+        <activity android:name=".LabActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

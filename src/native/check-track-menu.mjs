@@ -9,9 +9,11 @@ import { PNG } from 'pngjs';
 const app = 'dev.vireuikit.androidlab';
 const adaptive = process.argv.includes('--adaptive');
 const input = process.argv.includes('--input');
+const keyboardMenu = process.argv.includes('--keyboard-nav');
 const foldRotation = process.argv.includes('--fold-rotate');
 const fold = process.argv.includes('--fold') || foldRotation;
-const evidence = foldRotation ? 'build/fold-menu-rotation-check' : fold ? 'build/fold-menu-check' : input ? 'build/menu-input-check' :
+const evidence = keyboardMenu ? 'build/menu-keyboard-check' :
+  foldRotation ? 'build/fold-menu-rotation-check' : fold ? 'build/fold-menu-check' : input ? 'build/menu-input-check' :
   adaptive ? 'build/window-width-check' : 'build/track-menu-check';
 const dumpPath = '/data/local/tmp/vireuikit-track-menu.xml';
 const adb = (...args) => execFileSync('adb', args, { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
@@ -119,22 +121,21 @@ function focusTrigger(closed) {
 function keyboardRoundTrip(closed) {
   focusTrigger(closed);
   readUi('glass-keyboard-trigger');
-  shell('input', 'keyevent', 'KEYCODE_ENTER');
+  shell('input', 'keyboard', 'keyevent', 'KEYCODE_ENTER');
   const opened = readUi('glass-keyboard-open');
   assert.equal(menuItems(opened).next.focused, 'true', 'Keyboard opening must focus Next track');
-  shell('input', 'keyevent', 'KEYCODE_TAB');
-  assert.equal(menuItems(readUi('glass-keyboard-tab')).next.focused, 'true',
-    'Tab escaped the open menu');
-  shell('input', 'keyevent', 'KEYCODE_ESCAPE');
-  const dismissed = readUi('glass-keyboard-dismissed');
+  shell('input', 'keyboard', 'keyevent', 'KEYCODE_TAB');
+  const dismissed = readUi('glass-keyboard-tab');
   assertClosed(dismissed, 1, 'Night Bus');
-  assert.equal(node(dismissed, 'Track options').focused, 'true', 'Escape must restore trigger focus');
+  assert.equal(node(dismissed, 'Glass').focused, 'true', 'Tab must continue past the trigger');
 }
 
 function launch(mode, edge = false) {
   const result = shell('am', 'start', '-S', '-W', '-n', app + '/.GlassButtonActivity',
     '--ez', 'trackBackdrop', 'true', '--ez', 'trackMenu', 'true',
     '--ez', 'widthClass', String(adaptive),
+    '--ez', 'keyboardMenu', String(keyboardMenu),
+    '--ez', 'traceMenuMotion', String(keyboardMenu),
     '--ez', 'edgeMenu', String(edge),
     '--ez', 'rawBackdrop', String(mode === 'source'), '--ez', 'backdropOnly', String(mode === 'passthrough'));
   assert.match(result, /^Status: ok\s*$/m);
@@ -187,6 +188,7 @@ function scene(mode) {
     closed = readUi('glass-outside');
     assertClosed(closed, 1, 'Night Bus');
     assert.equal(node(closed, 'Glass').checked, 'true', 'Outside tap leaked through to the background');
+    assert.equal(node(closed, 'Track options').focused, 'false', 'Outside tap took focus back');
     keyboardRoundTrip(closed);
     capture('glass-dismissed');
   }
@@ -245,6 +247,10 @@ function adaptiveRoundTrip() {
 
 if (adaptive) {
   adaptiveRoundTrip();
+  process.exit(0);
+}
+if (keyboardMenu) {
+  keyboardNavigation();
   process.exit(0);
 }
 if (fold) {
@@ -322,9 +328,9 @@ function inputRoundTrip() {
   assert.equal(touched.next.focused, 'false', 'Touch must not give an item keyboard focus');
   const geometry = measuredPlacement(touched);
   assert.deepEqual(geometry.viewport, { width: 440, height: 800 });
-  key('TAB');
+  key('DPAD_DOWN');
   const switched = captureOpen('touch-to-keyboard');
-  assert.equal(switched.next.focused, 'true', 'Tab must focus the first enabled item');
+  assert.equal(switched.next.focused, 'true', 'ArrowDown must focus the first enabled item');
   assert.deepEqual(measuredPlacement(switched), geometry);
   key('ENTER');
   const advanced = readUi('keyboard-selected');
@@ -347,6 +353,140 @@ function inputRoundTrip() {
   assertClosed(readUi('dismissed'), 2, 'Northbound');
   writeFileSync(evidence + '/geometry.json', JSON.stringify({ ...geometry, triggerHitBounds: trigger }, null, 2) + '\n');
   console.log('Menu input: touch → keyboard → touch, two activations at fixed width');
+}
+
+function keyboardNavigation() {
+  const key = name => shell('input', 'keyboard', 'keyevent', 'KEYCODE_' + name);
+  const first = 'Next track';
+  const last = 'Previous track';
+  let geometry;
+  const check = (name, focus) => {
+    const ui = readUi(name);
+    const disabled = node(ui, 'Add to queue');
+    assert.equal(disabled.enabled, 'false');
+    assert.equal(disabled.focused, 'false');
+    assert.equal(disabled.focusable, 'false');
+    for (const label of [first, last]) {
+      const item = node(ui, label);
+      assert.equal(item.class, 'android.widget.Button');
+      assert.equal(item.focused, String(label === focus));
+      const [left, top, right, bottom] = bounds(item);
+      assert(right - left >= 48 && bottom - top >= 48);
+    }
+    const panel = ui.find(item => item.class === 'android.widget.LinearLayout');
+    const measured = measuredPlacement({ panel: bounds(panel) });
+    geometry ??= measured;
+    assert.deepEqual(measured, geometry, 'Keyboard navigation changed panel geometry');
+  };
+  focusTrigger(launch('glass'));
+  for (const [name, code, label] of [
+    ['open-last', 'DPAD_UP', last], ['wrap-first', 'DPAD_DOWN', first],
+    ['wrap-last', 'DPAD_UP', last], ['home', 'MOVE_HOME', first],
+    ['end', 'MOVE_END', last], ['type-next', 'N', first],
+  ]) {
+    key(code);
+    check(name, label);
+  }
+  shell('input', 'keyboard', 'keyevent', 'KEYCODE_N', 'KEYCODE_P');
+  check('typeahead-keeps-prefix', first);
+  key('P');
+  check('typeahead-expires', last);
+  const display = shell('dumpsys', 'display').match(/isActive=true, displayId=0, uniqueId='local:(\d+)'/)?.[1];
+  assert(display, 'No active physical display for the app');
+  capture('keyboard-last', 440, 800, display);
+  key('ENTER');
+  const selected = readUi('selected');
+  assertClosed(selected, 1, 'Night Bus');
+  assert(!named(selected, last));
+  assert.equal(node(selected, 'Track options').focused, 'true');
+  key('DPAD_DOWN');
+  check('open-first', first);
+  key('ESCAPE');
+  let dismissed = readUi('dismissed');
+  assertClosed(dismissed, 1, 'Night Bus');
+  assert.equal(node(dismissed, 'Track options').focused, 'true');
+  const tab = reverse => reverse
+    ? shell('input', 'keyboard', 'keycombination', 'KEYCODE_SHIFT_LEFT', 'KEYCODE_TAB')
+    : key('TAB');
+  for (const [direction, reverse] of [['forward', false], ['backward', true]]) {
+    focusTrigger(readUi());
+    tab(reverse);
+    const closedTab = readUi('closed-tab-' + direction);
+    assertClosed(closedTab, 1, 'Night Bus');
+    assert.equal(node(closedTab, 'Glass').focused, 'true');
+    focusTrigger(closedTab);
+    key('ENTER');
+    check('enter-before-tab-' + direction, first);
+    tab(reverse);
+    const openTab = readUi('menu-tab-' + direction);
+    assertClosed(openTab, 1, 'Night Bus');
+    assert.equal(node(openTab, 'Glass').focused, 'true');
+    focusTrigger(openTab);
+  }
+  key('SPACE');
+  check('space-open', first);
+  key('SPACE');
+  dismissed = readUi('space-selected');
+  assertClosed(dismissed, 2, 'Northbound');
+  assert.equal(node(dismissed, 'Track options').focused, 'true');
+  shell('input', 'keyboard', 'keyevent', '--delay', '40', 'KEYCODE_DPAD_DOWN', 'KEYCODE_MOVE_END');
+  check('opening-end', last);
+  key('ESCAPE');
+  assertClosed(readUi(), 2, 'Northbound');
+  shell('input', 'keyboard', 'keyevent', '--delay', '40', 'KEYCODE_DPAD_DOWN', 'KEYCODE_P');
+  check('opening-typeahead', last);
+  const portrait = geometry.viewport;
+  const rotationMode = shell('wm', 'user-rotation').trim();
+  const rotationSettings = ['user_rotation', 'accelerometer_rotation'].map(name =>
+    [name, shell('settings', 'get', 'system', name).trim()]);
+  assert.match(rotationMode, /^(free|lock \d)$/);
+  try {
+    shell('wm', 'user-rotation', 'lock', '1');
+    geometry = null;
+    check('restored-last', last);
+    assert.deepEqual(geometry.viewport, { width: portrait.height, height: portrait.width });
+  } finally {
+    shell('wm', 'user-rotation', ...rotationMode.split(' '));
+    for (const [name, value] of rotationSettings) {
+      if (value === 'null') shell('settings', 'delete', 'system', name);
+      else shell('settings', 'put', 'system', name, value);
+      assert.equal(shell('settings', 'get', 'system', name).trim(), value);
+    }
+    assert.equal(shell('wm', 'user-rotation').trim(), rotationMode);
+  }
+  geometry = null;
+  check('returned-last', last);
+  key('ESCAPE');
+  dismissed = readUi('dismissed-after-opening-input');
+  assertClosed(dismissed, 2, 'Northbound');
+  const [left, top, right, bottom] = bounds(node(dismissed, 'Track options'));
+  const x = Math.floor((left + right) / 2);
+  const y = Math.floor((top + bottom) / 2);
+  shell('input touchscreen tap ' + x + ' ' + y + '; input keyboard keyevent KEYCODE_DPAD_DOWN');
+  check('touch-opening-arrow', first);
+  key('ESCAPE');
+  dismissed = readUi('dismissed-after-touch-arrow');
+  assertClosed(dismissed, 2, 'Northbound');
+  tap(node(dismissed, 'Track options'));
+  check('touch-before-tab', null);
+  tab(false);
+  dismissed = readUi('dismissed-after-touch-tab');
+  assertClosed(dismissed, 2, 'Northbound');
+  assert.equal(node(dismissed, 'Glass').focused, 'true');
+  tap(node(dismissed, 'Track options'));
+  check('touch-before-escape', null);
+  key('ESCAPE');
+  dismissed = readUi('dismissed-after-touch-escape');
+  assertClosed(dismissed, 2, 'Northbound');
+  assert.equal(node(dismissed, 'Track options').focused, 'true');
+  const pid = shell('pidof', app).trim();
+  const log = adb('logcat', '-d', '--pid', pid, '-s', 'TrackMenuKeyboard').toString();
+  writeFileSync(evidence + '/key-events.txt', log);
+  assert.match(log, /key=123 ready=false active=0 target=2/);
+  assert.match(log, /key=44 ready=false active=0 target=2/);
+  assert.match(log, /key=20 ready=false active=-1 target=0/);
+  writeFileSync(evidence + '/geometry.json', JSON.stringify(geometry, null, 2) + '\n');
+  console.log('Keyboard menu: directional open, wrapping, Home/End, typeahead and single activation');
 }
 
 async function foldRoundTrip() {

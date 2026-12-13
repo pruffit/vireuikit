@@ -102,6 +102,27 @@ public final class TrackInputTest extends Instrumentation {
             "saved opening must retain keyboard focus intent");
         require(!captured[1].getBoolean("menuOpen") && captured[1].getBoolean("triggerFocused"),
             "saved closing must stay closed and restore trigger intent");
+        await(() -> {
+            View trigger = findOnMain(decor, "Track options");
+            return trigger != null && trigger.hasFocus();
+        }, "trigger focused after Escape");
+        Bundle tabClosing = onMain(() -> {
+            View trigger = findOnMain(decor, "Track options");
+            require(trigger.performClick(), "open menu for Tab snapshot");
+            long now = SystemClock.uptimeMillis();
+            require(activity.dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB,
+                0, KeyEvent.META_SHIFT_ON, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD)),
+                "menu handled Shift+Tab");
+            Bundle saved = new Bundle();
+            callActivityOnSaveInstanceState(activity, saved);
+            return saved;
+        });
+        require(!tabClosing.getBoolean("menuOpen") && tabClosing.getInt("menuTabDirection") == View.FOCUS_BACKWARD,
+            "saved Tab dismissal must retain its traversal direction: " + tabClosing);
+        await(() -> {
+            View glass = findOnMain(decor, "Glass");
+            return glass != null && glass.hasFocus();
+        }, "Tab hands focus to Glass after dismissal");
     }
 
     private void exercise() throws Exception {
@@ -110,7 +131,8 @@ public final class TrackInputTest extends Instrumentation {
         getUiAutomation().setServiceInfo(accessibility);
         Intent scene = new Intent(Intent.ACTION_MAIN).setClass(getTargetContext(), GlassButtonActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra("trackBackdrop", true).putExtra("trackMenu", true).putExtra("glass", true);
+            .putExtra("trackBackdrop", true).putExtra("trackMenu", true).putExtra("glass", true)
+            .putExtra("keyboardMenu", true);
         activity = startActivitySync(scene);
         decor = activity.getWindow().getDecorView();
         await(() -> decor.hasWindowFocus() && decor.getWidth() == 440 && decor.getHeight() == 800, "reference window");
@@ -155,8 +177,10 @@ public final class TrackInputTest extends Instrumentation {
         await(() -> rowReady(findOnMain(decor, "Next track")), "pointer menu ready");
         View next = find("Next track");
         View disabled = find("Add to queue");
+        View previous = find("Previous track");
         Rect nextBounds = measured(next);
         Rect disabledBounds = measured(disabled);
+        Rect previousBounds = measured(previous);
         require(nextBounds.height() == 48 && disabledBounds.height() == 48, "Android row hit targets");
         require(!onMain(next::isFocused), "touch-opened menu has keyboard focus");
         observe(next, "row");
@@ -175,7 +199,9 @@ public final class TrackInputTest extends Instrumentation {
         require(find("Activations: 0") != null, "row hover activated the action");
 
         move(MOUSE, 15, 320);
-        key(KeyEvent.KEYCODE_TAB);
+        key(KeyEvent.KEYCODE_DPAD_UP);
+        await(previous::isFocused, "first ArrowUp from touch mode reaches the last row");
+        key(KeyEvent.KEYCODE_DPAD_DOWN);
         await(next::isFocused, "keyboard focuses open row");
         require(nextBounds.equals(measured(next)) && disabledBounds.equals(measured(disabled)), "keyboard changed row targets");
         Bitmap keyboardFocus = image("menu-keyboard-focus");
@@ -183,6 +209,26 @@ public final class TrackInputTest extends Instrumentation {
             nextBounds.centerX() + 6, nextBounds.top + 2);
         require(changed(rowRest, keyboardFocus, sample(nextBounds)) > 0
             && changed(rowHover, keyboardFocus, focusEdge) > 0, "keyboard focus drew no separate outline");
+        move(MOUSE, previousBounds.right - 5, previousBounds.centerY());
+        await(previous::isFocused, "pointer takes the active row from the keyboard");
+        Bitmap pointerActive = image("menu-pointer-after-keyboard");
+        require(changed(rowRest, pointerActive, sample(nextBounds)) == 0
+            && changed(rowRest, pointerActive, sample(previousBounds)) > 0,
+            "only the hovered row should have ink");
+        key(KeyEvent.KEYCODE_DPAD_DOWN);
+        await(next::isFocused, "ArrowDown wraps from the hovered row");
+        Bitmap wrapped = image("menu-keyboard-after-pointer");
+        require(changed(keyboardFocus, wrapped, sample(nextBounds)) == 0
+            && changed(rowRest, wrapped, sample(previousBounds)) == 0,
+            "stationary pointer kept a second active row after ArrowDown");
+        runOnMainSync(() -> next.setEnabled(false));
+        require(onMain(() -> !next.isFocusable() && decor.findFocus() == next.getParent().getParent()),
+            "disabling the active row returns focus to the menu");
+        key(KeyEvent.KEYCODE_MOVE_HOME);
+        await(previous::isFocused, "Home skips the newly disabled row");
+        runOnMainSync(() -> next.setEnabled(true));
+        key(KeyEvent.KEYCODE_MOVE_HOME);
+        await(next::isFocused, "Home reaches the re-enabled row");
         key(KeyEvent.KEYCODE_ESCAPE);
         await(() -> trigger.isShown() && trigger.isFocused()
             && !rowReady(findOnMain(decor, "Next track")), "keyboard focus returns to trigger");
@@ -206,6 +252,10 @@ public final class TrackInputTest extends Instrumentation {
         await(() -> rowReady(findOnMain(decor, "Next track")), "mouse reopens menu");
         require(!onMain(next::isFocused), "mouse reopening inherited keyboard item focus");
         require(nextBounds.equals(measured(next)), "mouse reopen changed row geometry");
+        move(MOUSE, nextBounds.right - 5, nextBounds.centerY());
+        key(KeyEvent.KEYCODE_DPAD_DOWN);
+        await(previous::isFocused, "first ArrowDown continues from the pointer");
+        move(MOUSE, 15, 320);
         motion(FINGER, MotionEvent.ACTION_DOWN, nextBounds.centerX(), nextBounds.top + 1);
         motion(FINGER, MotionEvent.ACTION_UP, nextBounds.centerX(), nextBounds.top + 1);
         await(() -> findOnMain(decor, "Activations: 1") != null && findOnMain(decor, "Night Bus") != null,

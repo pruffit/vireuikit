@@ -16,6 +16,7 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.Choreographer;
+import android.view.FocusFinder;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -39,7 +40,11 @@ final class TrackMenu {
     private final View lens;
     private final FrameLayout overlay;
     private final LinearLayout panel;
-    private final TrackMenuRow next;
+    private final MenuKeyboard keyboard = new MenuKeyboard((long) TrackMenuModel.MENU_TYPEAHEAD_MS);
+    private int requestedItem = -1;
+    private boolean restoringItem;
+    private int tabDirection;
+    private boolean handledTab;
     private final View plainSurface;
     private final RuntimeShader shader;
     private final ButtonLensWidths optics;
@@ -54,7 +59,6 @@ final class TrackMenu {
     private boolean keyboardFocusVisible;
     private boolean carrying;
     private boolean ready;
-    private Boolean restoredItemFocus;
     private final boolean traceMotion;
     private final MenuMotion motion = new MenuMotion();
     private final Choreographer.FrameCallback animate = this::tick;
@@ -88,7 +92,21 @@ final class TrackMenu {
         optics = new ButtonLensWidths(profile);
         motionOptics = new MenuMotionLens(profile);
 
-        panel = new LinearLayout(activity);
+        panel = new LinearLayout(activity) {
+            @Override
+            public boolean dispatchHoverEvent(MotionEvent event) {
+                if (!ready) return false;
+                boolean handled = super.dispatchHoverEvent(event);
+                for (int i = 0; i < getChildCount(); i++) {
+                    if (!row(i).hasPointerHover()) continue;
+                    keyboard.resetTypeahead();
+                    showRowFocus(false);
+                    requestItemFocus(i);
+                    break;
+                }
+                return handled;
+            }
+        };
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setFocusable(false);
         panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
@@ -154,27 +172,49 @@ final class TrackMenu {
             }
         };
         overlay.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        overlay.setFocusable(false);
+        // Keep focus inside a pointer-opened menu without selecting a row. Otherwise
+        // ViewRoot consumes the first arrow on touch-mode exit and picks row zero.
+        overlay.setFocusableInTouchMode(true);
+        overlay.setDefaultFocusHighlightEnabled(false);
         overlay.setVisibility(View.GONE);
         root.addView(overlay, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         overlay.addView(plainSurface, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
         overlay.addView(panel, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
 
-        next = item(activity, R.string.next_track);
-        next.setOnClickListener(v -> {
-            if (!open || !ready) return;
-            close();
-            advance.run();
-        });
-        Button disabled = item(activity, longLabel ? R.string.add_to_listening_queue : R.string.add_to_queue);
+        addRow(item(activity, R.string.next_track), advance);
+        TrackMenuRow disabled = item(activity, longLabel ? R.string.add_to_listening_queue : R.string.add_to_queue);
         disabled.setEnabled(false);
-        disabled.setFocusable(false);
-        panel.addView(next, new LinearLayout.LayoutParams(MATCH_PARENT, dp(TrackMenuModel.MENU_ROW_DP)));
-        panel.addView(disabled, new LinearLayout.LayoutParams(MATCH_PARENT, dp(TrackMenuModel.MENU_ROW_DP)));
+        addRow(disabled, null);
+        if (activity.getIntent().getBooleanExtra("keyboardMenu", false)) {
+            addRow(item(activity, R.string.previous_track), advance);
+        }
         root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) updatePlacement();
         });
         root.getViewTreeObserver().addOnPreDrawListener(this::bindLens);
+    }
+
+    private void addRow(TrackMenuRow row, Runnable choose) {
+        panel.addView(row, new LinearLayout.LayoutParams(MATCH_PARENT, dp(TrackMenuModel.MENU_ROW_DP)));
+        if (choose != null) row.setOnClickListener(view -> {
+            if (!open || !ready) return;
+            close();
+            choose.run();
+        });
+    }
+
+    private TrackMenuRow row(int index) {
+        return (TrackMenuRow) panel.getChildAt(index);
+    }
+
+    private boolean[] focusableRows() {
+        boolean[] rows = new boolean[panel.getChildCount()];
+        for (int i = 0; i < rows.length; i++) rows[i] = row(i).isEnabled() && row(i).isFocusable();
+        return rows;
+    }
+
+    private int focusedItem() {
+        return panel.indexOfChild(panel.findFocus());
     }
 
     void setFold(FoldingFeature feature) {
@@ -210,6 +250,7 @@ final class TrackMenu {
 
     private TrackMenuRow item(Activity activity, int name) {
         TrackMenuRow item = new TrackMenuRow(activity);
+        item.setOnFocusedRowDisabled(overlay::requestFocus);
         item.setText(name);
         item.setAllCaps(false);
         item.setSingleLine();
@@ -270,30 +311,54 @@ final class TrackMenu {
     }
 
     void open() {
-        open(false);
+        open(false, keyboardFocusVisible ? keyboard.move(MenuKeyboard.Move.FIRST, -1, focusableRows()) : -1);
     }
 
     void openImmediately() {
-        open(true);
+        open(true, -1);
     }
 
-    void restoreOpen(boolean itemFocused) {
+    void restoreOpen(int item) {
         if (open) return;
-        restoredItemFocus = itemFocused;
-        openImmediately();
+        restoringItem = true;
+        open(true, item);
     }
 
     boolean shouldRestoreItemFocus() {
-        return next.hasFocus() || (open && !ready && keyboardFocusVisible && !panel.isInTouchMode());
+        return itemToRestore() >= 0;
+    }
+
+    int itemToRestore() {
+        return ready ? focusedItem() : open ? initialItemFocus() : -1;
+    }
+
+    private int initialItemFocus() {
+        if (restoringItem) return requestedItem;
+        if (!keyboardFocusVisible || panel.isInTouchMode()) return -1;
+        return requestedItem >= 0 ? requestedItem : keyboard.move(MenuKeyboard.Move.FIRST, -1, focusableRows());
     }
 
     boolean shouldRestoreTriggerFocus() {
-        return carrying && !open && keyboardFocusVisible && !trigger.isInTouchMode();
+        return carrying && !open && tabDirection == 0 && keyboardFocusVisible && !trigger.isInTouchMode();
     }
 
-    private void open(boolean instant) {
+    int pendingTabDirection() {
+        return tabDirection;
+    }
+
+    void continueTabFromTrigger(int direction) {
+        if (!keyboardFocusVisible || trigger.isInTouchMode()) return;
+        View next = direction == 0 ? null
+            : FocusFinder.getInstance().findNextFocus(background, trigger, direction);
+        if (next == null || !next.requestFocus()) trigger.requestFocus();
+    }
+
+    private void open(boolean instant, int item) {
         if (open) return;
         open = true;
+        tabDirection = 0;
+        requestedItem = item;
+        keyboard.resetTypeahead();
         if (!carrying) {
             carrying = true;
             traceSourceCommit = traceMotion && !instant && ValueAnimator.areAnimatorsEnabled();
@@ -303,6 +368,7 @@ final class TrackMenu {
             overlay.setVisibility(View.VISIBLE);
             back.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, dismiss);
         }
+        overlay.requestFocus();
         updatePlacement();
         lensWidth = 0;
         if (traceMotion) trace("handoff", 0, 0, false);
@@ -315,7 +381,88 @@ final class TrackMenu {
 
     void setKeyboardFocusVisible(boolean visible) {
         keyboardFocusVisible = visible;
-        next.setKeyboardFocusVisible(visible);
+        for (int i = 0; i < panel.getChildCount(); i++) {
+            TrackMenuRow row = row(i);
+            if (visible && ready && row.hasPointerHover()) requestItemFocus(i);
+            row.clearHover();
+        }
+        showRowFocus(visible);
+        if (!visible) keyboard.resetTypeahead();
+    }
+
+    private void showRowFocus(boolean visible) {
+        for (int i = 0; i < panel.getChildCount(); i++) row(i).setKeyboardFocusVisible(visible);
+    }
+
+    boolean handleNavigationKey(KeyEvent event) {
+        if (open && event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                // Escape does not leave touch mode by itself. Keep focus here until
+                // the trigger has its body back, even when animations are disabled.
+                if (overlay.isInTouchMode()) overlay.requestFocusFromTouch();
+                close();
+            }
+            return true;
+        }
+        if (event.getKeyCode() == KeyEvent.KEYCODE_TAB) {
+            if (handledTab) {
+                if (event.getAction() == KeyEvent.ACTION_UP) handledTab = false;
+                return true;
+            }
+            if (!open) return false;
+            // ViewRoot may consume the down event when Tab takes the window out of touch mode.
+            if (!event.isCanceled() && event.getRepeatCount() == 0) {
+                handledTab = event.getAction() == KeyEvent.ACTION_DOWN;
+                tabDirection = event.isShiftPressed() ? View.FOCUS_BACKWARD : View.FOCUS_FORWARD;
+                close();
+            }
+            return true;
+        }
+        MenuKeyboard.Move direction;
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_DOWN: direction = MenuKeyboard.Move.NEXT; break;
+            case KeyEvent.KEYCODE_DPAD_UP: direction = MenuKeyboard.Move.PREVIOUS; break;
+            case KeyEvent.KEYCODE_MOVE_HOME: direction = MenuKeyboard.Move.FIRST; break;
+            case KeyEvent.KEYCODE_MOVE_END: direction = MenuKeyboard.Move.LAST; break;
+            default: direction = null;
+        }
+        if (!open) {
+            if (!trigger.hasFocus() && !carrying) return false;
+            if (direction != MenuKeyboard.Move.NEXT && direction != MenuKeyboard.Move.PREVIOUS) return false;
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                MenuKeyboard.Move edge = direction == MenuKeyboard.Move.NEXT
+                    ? MenuKeyboard.Move.FIRST : MenuKeyboard.Move.LAST;
+                open(false, keyboard.move(edge, -1, focusableRows()));
+            }
+            return true;
+        }
+        int character = event.getUnicodeChar();
+        boolean printable = character > 0 && !Character.isISOControl(character) &&
+            !Character.isWhitespace(character) && Character.isValidCodePoint(character) &&
+            !event.isCtrlPressed() && !event.isAltPressed() && !event.isMetaPressed();
+        if (direction == null && !printable) return false;
+        if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+        boolean[] focusable = focusableRows();
+        int active = ready ? focusedItem() : requestedItem;
+        int target;
+        if (direction != null) {
+            target = keyboard.move(direction, active, focusable);
+        } else {
+            String[] labels = new String[focusable.length];
+            for (int i = 0; i < labels.length; i++) labels[i] = row(i).getText().toString();
+            target = keyboard.type(new String(Character.toChars(character)), event.getEventTime(),
+                active, labels, focusable);
+        }
+        if (ready) requestItemFocus(target);
+        else if (target >= 0) requestedItem = target;
+        if (traceMotion) Log.d("TrackMenuKeyboard", "key=" + event.getKeyCode() +
+            " ready=" + ready + " active=" + active + " target=" + target);
+        return true;
+    }
+
+    private void requestItemFocus(int item) {
+        TrackMenuRow row = row(item);
+        if (row != null && row.isEnabled() && !panel.isInTouchMode()) row.requestFocus();
     }
 
     boolean isCarrying() {
@@ -359,7 +506,8 @@ final class TrackMenu {
         trigger.setAlpha(1f);
         trigger.setRenderEffect(null);
         lens.setClipBounds(null);
-        if (keyboardFocusVisible && !trigger.isInTouchMode()) trigger.requestFocus();
+        continueTabFromTrigger(tabDirection);
+        tabDirection = 0;
         root.invalidate();
     }
 
@@ -432,11 +580,10 @@ final class TrackMenu {
         panel.setImportantForAccessibility(ready ? View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             : View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         panel.setDescendantFocusability(ready ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        if (!ready) next.clearHover();
-        if (ready) {
-            boolean moveFocus = restoredItemFocus != null ? restoredItemFocus : keyboardFocusVisible;
-            restoredItemFocus = null;
-            if (moveFocus && !panel.isInTouchMode()) next.requestFocus();
+        if (!ready) for (int i = 0; i < panel.getChildCount(); i++) row(i).clearHover();
+        else {
+            requestItemFocus(initialItemFocus());
+            restoringItem = false;
         }
     }
 
@@ -449,7 +596,7 @@ final class TrackMenu {
         MenuMotion.Box body = drawn.body;
         MenuMotion.Box merge = drawn.merge;
         motionOptics.apply(shader, drawn, density);
-        if (body.width == target.width && body.height == target.height && drawn.activity == 0) {
+        if (panel.getChildCount() == 2 && body.width == target.width && body.height == target.height && drawn.activity == 0) {
             optics.apply(shader, (int) body.width, density);
         }
         shader.setFloatUniform("u_halfSize", (float) body.width / 2, (float) body.height / 2);

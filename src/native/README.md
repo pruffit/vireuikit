@@ -1,5 +1,11 @@
 # Android lab
 
+Open **VireUIKit Android Lab** to choose **Play button**, **Next track icon**,
+**Track options** or **Refraction test**. Glass starts on. Track options
+includes Previous track for keyboard navigation. Back dismisses an open
+menu first, then returns to the scene list. The direct two-row menu and
+stripe checks below keep their original fixtures.
+
 The stripe scene exercises VireGlass's published Android AGSL shader. It draws one
 generated backdrop twice and passes the upper copy to Android's
 `RuntimeShader` and `RenderEffect`. Its shader and material uniform channel
@@ -18,6 +24,8 @@ From this directory:
 ```sh
 npm ci
 ./gradlew installDebug
+adb shell am start -n dev.vireuikit.androidlab/.LabActivity
+# To open the stripe test directly:
 adb shell am start -n dev.vireuikit.androidlab/.SmokeActivity
 npm run check:android
 ```
@@ -142,10 +150,21 @@ The open menu keeps background controls and content out of keyboard focus and
 the accessibility tree. Keyboard opening focuses the first enabled row, and
 Escape returns keyboard focus to the trigger.
 
+Add `--ez keyboardMenu true` to include **Previous track** in the same menu.
+Arrow Down opens on the first enabled row and Arrow Up on the last.
+Inside the menu, arrows wrap and skip disabled rows, Home and End go to the
+ends, and typeahead uses the shared half-second timeout. Enter or Space
+chooses the focused row. Tab and Shift+Tab dismiss the menu and continue
+native focus traversal from the trigger. `npm run check:menu-keyboard`
+exercises these paths on the reference AVD, including input during opening
+and focus restoration on rotation. Evidence is written to
+`build/menu-keyboard-check/`.
+
 On the reference AVD, `npm run check:menu-input` switches between touchscreen
 and keyboard on this same menu at 440 dp. It checks which item has keyboard
-focus, activation counts and the playing track, and verifies that the anchor
-and 48 dp targets stay fixed through both input paths. PNG and accessibility
+focus after entering by Arrow Down, activation counts and the playing track,
+and verifies that the anchor and 48 dp targets stay fixed through both
+input paths. PNG and accessibility
 XML are saved in `build/menu-input-check/`. This uses Android's native input
 and focus handling on the touch-first lab.
 
@@ -157,8 +176,8 @@ label. Append `--ez edgeMenu true` to the launch command to see the second case.
 This lab covers viewports with room for both full-height rows and the panel
 insets. Scrolling in a shorter viewport remains outside this slice.
 
-Full keyboard navigation, menu-trigger contact deformation, other tiers and
-accessibility modes, optical parity, and physical-device release frame measurements remain in
+Menu-trigger contact deformation, other tiers and accessibility modes,
+optical parity, and physical-device release frame measurements remain in
 [#24](https://github.com/pruffit/vireuikit/issues/24).
 
 ### Track menu motion
@@ -196,9 +215,11 @@ adb -s emulator-5568 shell am instrument -w dev.vireuikit.androidlab.test/dev.vi
 
 Look for `track input PASS` and the delivered event source and tool. The
 test injects Android input events through the system input dispatcher and
-verifies what reaches the actual buttons. It compares glass hover pixels,
-row ink, keyboard focus, touch targets, viewport width and the activation
-count. Screenshots and accessibility XML are saved under `files/track-input/`
+verifies what reaches the actual buttons. It checks the first arrow after
+touch, focus when an enabled row becomes disabled, and the handoff between
+pointer ink and the keyboard outline on the three-row menu. It also checks
+glass hover pixels, touch targets, viewport width and the activation count.
+Screenshots and accessibility XML are saved under `files/track-input/`
 in the debug app.
 The emulator run exercises injected mouse, touchscreen and key events.
 A separate Android View dispatch replay checks that a finger hover event

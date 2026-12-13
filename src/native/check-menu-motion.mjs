@@ -116,7 +116,7 @@ try {
   shell('input keyevent KEYCODE_ESCAPE; sleep 0.08; input touchscreen tap ' + center.join(' '));
   await delay(750);
   boxFor(ui('touch-reversed-open'), 'Next track');
-  shell('input', 'keyevent', 'KEYCODE_TAB');
+  shell('input', 'keyboard', 'keyevent', 'KEYCODE_DPAD_DOWN');
   assert.match(ui('keyboard-focused'), /text="Next track"[^>]+focused="true"/);
   shell('input keyevent KEYCODE_ESCAPE; sleep 0.08; input keyboard keyevent KEYCODE_ENTER');
   await delay(750);
@@ -151,13 +151,26 @@ try {
   const reducedOpen = ui('reduced-open');
   assert.match(reducedOpen, /text="Next track"/);
   shell('input', 'keyevent', 'KEYCODE_ESCAPE');
-  assert.match(ui('reduced-closed'), /text="Track options"/);
+  assert.match(ui('reduced-closed'), /text="Track options"[^>]+focused="true"/,
+    'Escape after a touch opening must return keyboard focus to the trigger');
   const reduced = trace(reducedPid, 'reduced').frames;
   assert.equal(reduced.filter(f => f.stage === 'frame').length, 0);
   assert.equal(reduced.filter(f => f.stage === 'instant').length, 2);
 } finally {
-  if (originalScale === 'null') shell('settings', 'delete', 'global', 'animator_duration_scale');
-  else shell('settings', 'put', 'global', 'animator_duration_scale', originalScale);
+  // Deleting an unset override alone leaves WindowManager at the last applied
+  // value (zero on API 36). Let it apply the default before removing the key.
+  shell('settings', 'put', 'global', 'animator_duration_scale', originalScale === 'null' ? '1' : originalScale);
+  if (originalScale === 'null') {
+    await delay(650);
+    shell('settings', 'delete', 'global', 'animator_duration_scale');
+  }
   assert.equal(shell('settings', 'get', 'global', 'animator_duration_scale').trim(), originalScale);
+}
+if (originalScale === 'null') {
+  const restoredPid = launch();
+  tap(...middle(boxFor(ui(), 'Track options')));
+  assert.match(ui('restored-open'), /text="Next track"/);
+  assert(trace(restoredPid, 'restored').frames.some(frame => frame.stage === 'frame' && frame.moving),
+    'Default motion did not resume after removing the temporary scale override');
 }
 console.log('Track menu: live spring, interrupted reversal, single selection and system reduced motion');

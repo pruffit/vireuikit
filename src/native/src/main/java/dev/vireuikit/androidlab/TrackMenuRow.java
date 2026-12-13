@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.widget.Button;
 import dev.vireuikit.controls.PointerHover;
@@ -12,12 +13,23 @@ import dev.vireuikit.controls.PointerHover;
 final class TrackMenuRow extends Button {
     private final PointerHover hover = new PointerHover(this);
     private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private Runnable focusMenu;
     private boolean keyboardFocusVisible;
 
     TrackMenuRow(Context context) {
         super(context);
         setBackground(null);
         setDefaultFocusHighlightEnabled(false);
+    }
+
+    void setOnFocusedRowDisabled(Runnable focusMenu) {
+        this.focusMenu = focusMenu;
+    }
+
+    @Override public void setEnabled(boolean enabled) {
+        if (!enabled && isFocused() && focusMenu != null) focusMenu.run();
+        super.setEnabled(enabled);
+        setFocusable(enabled);
     }
 
     void setKeyboardFocusVisible(boolean visible) {
@@ -28,6 +40,18 @@ final class TrackMenuRow extends Button {
 
     void clearHover() {
         hover.clear();
+    }
+
+    boolean hasPointerHover() {
+        return hover.active();
+    }
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        return super.onKeyDown(keyCode == KeyEvent.KEYCODE_SPACE ? KeyEvent.KEYCODE_DPAD_CENTER : keyCode, event);
+    }
+
+    @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+        return super.onKeyUp(keyCode == KeyEvent.KEYCODE_SPACE ? KeyEvent.KEYCODE_DPAD_CENTER : keyCode, event);
     }
 
     @Override
